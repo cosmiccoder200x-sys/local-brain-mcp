@@ -11,8 +11,8 @@
  *  ✅ Monorepo package scoping and file provenance
  *  ✅ Fast fallback to structured keyword search if vector matches are sparse
  */
-import Database from "better-sqlite3";
-import type { Memory, MemoryCategory } from "./db.js";
+import type Database from "better-sqlite3";
+import { type Memory, type MemoryCategory } from "./db.js";
 export { MAX_RESPONSE_TOKENS } from "./config.js";
 export interface RecallOptions {
     query: string;
@@ -23,6 +23,7 @@ export interface RecallOptions {
     min_confidence?: number;
     agent_filter?: string;
     project_id?: string;
+    mode?: "hybrid" | "vector";
 }
 export interface RecallResult {
     memories: FormattedMemory[];
@@ -46,6 +47,13 @@ export interface FormattedMemory {
     status: string;
     similarity: number;
     rank_score: number;
+    explanation?: {
+        vector_rank: number;
+        lexical_rank: number | null;
+        scope_score: number;
+        freshness: number;
+        raw_rank_score: number;
+    };
     superseded_by: number | null;
     validation_count: number;
     contradiction_flag: number;
@@ -56,6 +64,7 @@ export interface ScoredMemory extends Memory {
     scopeScore: number;
     recencyScore: number;
     rankScore: number;
+    explanation?: FormattedMemory["explanation"];
 }
 /**
  * Calculates recency score [0.0 - 1.0] from a timestamp string.

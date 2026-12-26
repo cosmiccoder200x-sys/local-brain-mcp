@@ -12,9 +12,13 @@
  *  ✅ Fast fallback to structured keyword search if vector matches are sparse
  */
 import { embed, cosineSimilarity, estimateTokens } from "./embeddings.js";
-import { buildScopeFilter, derivePackageScope, sanitizeFilePath } from "./scoping.js";
+import { buildScopeFilter, derivePackageScope, sanitizeFilePath, } from "./scoping.js";
+import { branchFilter, safeReadFilter, } from "./db.js";
 import { MAX_RESPONSE_TOKENS, FRESHNESS_HALF_LIFE_DAYS, RANKING_WEIGHTS, STATUS_MULTIPLIERS, CONTRADICTION_PENALTY, } from "./config.js";
 import { debugLog } from "./debug.js";
+import { lexicalRanks } from "./retrieval/fts-index.js";
+import { fuseRanks } from "./retrieval/rank-fusion.js";
+import { boundedText, recallHeader } from "./retrieval/token-budget.js";
 // Re-export for backward compatibility with tests
 export { MAX_RESPONSE_TOKENS } from "./config.js";
 // ─── Deterministic Multi-Factor Ranking ────────────────────────────────────────
@@ -41,7 +45,10 @@ export function calculateFreshness(dateString) {
 export function computeFinalScore(similarity, category, createdAt, importance = 1.0, confidence = 1.0) {
     const freshness = calculateFreshness(createdAt);
     const catMultiplier = category === "architecture" || category === "fix" ? 1.25 : 1.0;
-    const raw = similarity * 0.45 + freshness * 0.2 + confidence * 0.15 + Math.min(1.0, importance / 1.5) * 0.2;
+    const raw = similarity * 0.45 +
+        freshness * 0.2 +
+        confidence * 0.15 +
+        Math.min(1.0, importance / 1.5) * 0.2;
     const finalScore = Math.min(1.0, raw * catMultiplier);
     return { finalScore: Math.round(finalScore * 1000) / 1000 };
 }
@@ -126,14 +133,16 @@ function vectorSearch(db, queryEmbedding, scopeFilter, categoryFilter, statusFil
     const sql = `
     SELECT *
     FROM memories
-    WHERE ${statusFilter}
+    WHERE ${statusFilter} ${branchFilter(db)} ${safeReadFilter(db)}
       ${scopeFilter.sql}
       ${categoryFilter.sql}
   `;
-    const rows = db.prepare(sql).all(...scopeFilter.params, ...categoryFilter.params);
+    const rows = db
+        .prepare(sql)
+        .all(...scopeFilter.params, ...categoryFilter.params);
     const scored = [];
     for (const row of rows) {
-        let similarity = 0.5; // fallback neutral score
+        let similarity = 0; // no embedding is not positive evidence
         if (row.embedding && row.embedding.length > 0) {
             const buf = row.embedding;
             const memVec = new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / Float32Array.BYTES_PER_ELEMENT);
@@ -142,33 +151,8 @@ function vectorSearch(db, queryEmbedding, scopeFilter, categoryFilter, statusFil
         scored.push(computeRankScore(row, similarity, targetFile, targetPackageScope));
     }
     // Sort by composite rank score descending
-    scored.sort((a, b) => b.rankScore - a.rankScore);
+    scored.sort((a, b) => b.rankScore - a.rankScore || a.id - b.id);
     return scored;
-}
-// ─── Keyword Search Fallback ──────────────────────────────────────────────────
-function keywordSearch(db, query, scopeFilter, categoryFilter, statusFilter, targetFile, targetPackageScope) {
-    const words = query
-        .toLowerCase()
-        .replace(/[^a-z0-9\s]/g, " ")
-        .split(/\s+/)
-        .filter((w) => w.length > 2);
-    const pattern = `%${words.slice(0, 3).join("%")}%`;
-    const sql = `
-    SELECT *
-    FROM memories
-    WHERE ${statusFilter}
-      AND (content LIKE ? OR summary LIKE ?)
-      ${scopeFilter.sql}
-      ${categoryFilter.sql}
-    ORDER BY created_at DESC
-    LIMIT 20
-  `;
-    const rows = db
-        .prepare(sql)
-        .all(pattern, pattern, ...scopeFilter.params, ...categoryFilter.params);
-    return rows
-        .map((r) => computeRankScore(r, 0.6, targetFile, targetPackageScope))
-        .sort((a, b) => b.rankScore - a.rankScore);
 }
 // ─── Formatter ────────────────────────────────────────────────────────────────
 function formatMemory(mem) {
@@ -189,7 +173,9 @@ function formatMemory(mem) {
     const statusTag = mem.status !== "active" ? ` [${mem.status.toUpperCase()}]` : "";
     const supersededTag = mem.superseded_by ? " [SUPERSEDED]" : "";
     const agentTag = mem.agent && mem.agent !== "unknown" ? ` [agent: ${mem.agent}]` : "";
-    const validatedTag = (mem.validation_count ?? 0) > 0 ? ` [validated: ${mem.validation_count}×]` : "";
+    const validatedTag = (mem.validation_count ?? 0) > 0
+        ? ` [validated: ${mem.validation_count}×]`
+        : "";
     const contradictionTag = mem.contradiction_flag === 1 ? " [CONTRADICTION DETECTED]" : "";
     const line = `• [${primaryFile}${commitTag}] (${mem.category}${statusTag}${supersededTag}${agentTag}${validatedTag}${contradictionTag} | conf: ${confPercent}%): ${mem.summary.slice(0, 200)}`;
     return {
@@ -207,6 +193,7 @@ function formatMemory(mem) {
             status: mem.status,
             similarity: Math.round(mem.similarity * 100) / 100,
             rank_score: mem.rankScore,
+            explanation: mem.explanation,
             superseded_by: mem.superseded_by,
             validation_count: mem.validation_count ?? 0,
             contradiction_flag: mem.contradiction_flag ?? 0,
@@ -217,7 +204,7 @@ function formatMemory(mem) {
 }
 // ─── Main Recall ──────────────────────────────────────────────────────────────
 export async function recallMemories(db, options) {
-    const { query, file_path, max_items = 5, category, include_deprecated = false, min_confidence = 0.0, agent_filter, project_id, } = options;
+    const { query, file_path, max_items = 5, category, include_deprecated = false, min_confidence = 0.0, agent_filter, project_id, mode = "hybrid", } = options;
     const sanitizedPath = sanitizeFilePath(file_path);
     const packageScope = derivePackageScope(sanitizedPath);
     const scopeFilter = buildScopeFilter(packageScope);
@@ -241,18 +228,29 @@ export async function recallMemories(db, options) {
     if (project_id) {
         candidates = candidates.filter((c) => !c.project_id || c.project_id === project_id);
     }
-    // Fallback to keyword search if vector search found nothing
-    if (candidates.length === 0) {
-        candidates = keywordSearch(db, query, scopeFilter, categoryFilter, statusFilter, file_path, packageScope);
-        if (min_confidence > 0) {
-            candidates = candidates.filter((c) => (c.confidence ?? 1.0) >= min_confidence);
-        }
-        if (agent_filter) {
-            candidates = candidates.filter((c) => c.agent === agent_filter);
-        }
-        if (project_id) {
-            candidates = candidates.filter((c) => !c.project_id || c.project_id === project_id);
-        }
+    if (mode === "hybrid" && query.trim()) {
+        const ranks = lexicalRanks(db, query, new Set(candidates.map((c) => c.id)));
+        candidates = candidates
+            .map((c, i) => {
+            const lexical = ranks.get(c.id);
+            const explanation = {
+                vector_rank: i + 1,
+                lexical_rank: lexical ?? null,
+                scope_score: c.scopeScore,
+                freshness: c.recencyScore,
+                raw_rank_score: c.rankScore,
+            };
+            const status = STATUS_MULTIPLIERS[c.status] ?? 1;
+            // Lexical signal must not revive stale or contradictory records.
+            const rankScore = fuseRanks(c.rankScore, i + 1, lexical) *
+                (status === 1 ? 1 : Math.sqrt(status));
+            return { ...c, rankScore, explanation };
+        })
+            .filter((c) => c.similarity >= 0.1 || c.explanation.lexical_rank !== null)
+            .sort((a, b) => b.rankScore - a.rankScore || a.id - b.id);
+    }
+    else {
+        candidates = candidates.filter((c) => c.similarity >= 0.1);
     }
     const memories = [];
     let totalTokens = 0;
@@ -264,7 +262,8 @@ export async function recallMemories(db, options) {
             break;
         const { formatted, line } = formatMemory(mem);
         const cost = estimateTokens(line);
-        if (totalTokens + cost > MAX_RESPONSE_TOKENS && memories.length > 0) {
+        if (totalTokens + cost + estimateTokens(recallHeader(query)) + 20 >
+            MAX_RESPONSE_TOKENS) {
             truncated = true;
             break;
         }
@@ -278,7 +277,11 @@ export async function recallMemories(db, options) {
     }
     return {
         memories,
-        total_tokens: totalTokens,
+        total_tokens: memories.length
+            ? Math.min(MAX_RESPONSE_TOKENS, totalTokens +
+                estimateTokens(recallHeader(query)) +
+                (truncated ? 20 : 0))
+            : 0,
         truncated,
         query,
         agent_breakdown,
@@ -288,7 +291,7 @@ export async function recallMemories(db, options) {
 // ─── Markdown Output ──────────────────────────────────────────────────────────
 export function formatRecallMarkdown(result, query) {
     if (result.memories.length === 0) {
-        return `No memories found for: "${query}"`;
+        return boundedText(`No memories found for: "${query}"`, MAX_RESPONSE_TOKENS);
     }
     const lines = result.memories.map((m) => {
         const primaryFile = m.file_path ?? "general";
@@ -301,11 +304,11 @@ export function formatRecallMarkdown(result, query) {
         const contradictionTag = m.contradiction_flag === 1 ? " ⚠️ [CONTRADICTION DETECTED]" : "";
         return `• [${primaryFile}${commitTag}] (${m.category}${statusTag}${supersededTag}${agentTag}${validatedTag}${contradictionTag}${confTag}): ${m.summary.slice(0, 200)}`;
     });
-    const header = `## Brain Recall: "${query}"`;
+    const header = recallHeader(query);
     const footer = result.truncated
         ? `\n_Results truncated to stay within ${MAX_RESPONSE_TOKENS} token budget._`
         : "";
-    return [header, ...lines, footer].filter(Boolean).join("\n");
+    return boundedText([header, ...lines, footer].filter(Boolean).join("\n"), MAX_RESPONSE_TOKENS);
 }
 // ─── File Trace ───────────────────────────────────────────────────────────────
 export function traceFile(db, filePath) {
@@ -315,12 +318,12 @@ export function traceFile(db, filePath) {
     return db
         .prepare(`
     SELECT * FROM memories
-    WHERE file_path = ? OR files LIKE ?
+    WHERE (file_path = ? OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(files) THEN files ELSE '[]' END) WHERE value = ?)) ${branchFilter(db)} ${safeReadFilter(db)}
     ORDER BY
       CASE status WHEN 'active' THEN 0 WHEN 'stale' THEN 1 ELSE 2 END,
       created_at DESC
     LIMIT 30
   `)
-        .all(filePath, `%"${filePath}"%`);
+        .all(sanitized, sanitized);
 }
 //# sourceMappingURL=recall.js.map

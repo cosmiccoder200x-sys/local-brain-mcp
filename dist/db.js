@@ -5,24 +5,89 @@
  * stored directly as Float32Array BLOBs for fast zero-dependency local search.
  */
 import Database from "better-sqlite3";
-import { mkdirSync } from "fs";
-import os from "os";
+import { chmodSync, mkdirSync, writeFileSync, unlinkSync } from "fs";
+import { randomUUID } from "node:crypto";
+import { resolveProjectContext, reachableCommits, } from "./core/project-context.js";
 import path from "path";
 import { fileURLToPath } from "url";
 import { cosineSimilarity } from "./embeddings.js";
 import { VALIDATION_CONFIDENCE_BOOST, MAX_CONFIDENCE, DUPLICATE_SIMILARITY_THRESHOLD, CONTRADICTION_SIMILARITY_THRESHOLD, } from "./config.js";
 import { debugLog } from "./debug.js";
+import { assertSafeMemory, assertSafeText } from "./security/firewall.js";
+import { ensureFtsIndex } from "./retrieval/fts-index.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // ─── DB Path Resolution ────────────────────────────────────────────────────────
 export function resolveDbPath(repoRoot) {
-    if (process.env.LOCAL_BRAIN_DB_PATH) {
-        return path.resolve(process.env.LOCAL_BRAIN_DB_PATH);
+    return resolveProjectContext(repoRoot).dbPath;
+}
+const scopedConnections = new WeakMap();
+/** Unscoped database primitives are retained for internal tests and migrations. */
+export function branchFilter(db) {
+    return scopedConnections.has(db)
+        ? " AND brain_branch_visible(branch, commit_hash) = 1"
+        : "";
+}
+export function safeReadFilter(db) {
+    return scopedConnections.has(db)
+        ? " AND brain_safe_text(content, summary, file_path, files, agent) = 1"
+        : "";
+}
+export function recordRejectedMemory(db, source) {
+    db.prepare("INSERT INTO memory_security_events(source, event) VALUES (?, 'rejected')").run(source);
+}
+export function getProjectDb(context) {
+    const db = getDb(context.dbPath);
+    try {
+        db.transaction(() => {
+            db.exec("CREATE TABLE IF NOT EXISTS brain_owner (id INTEGER PRIMARY KEY CHECK(id = 1), identity TEXT NOT NULL)");
+            const owner = db
+                .prepare("SELECT identity FROM brain_owner WHERE id = 1")
+                .get();
+            if (owner && owner.identity !== context.identity)
+                throw new Error("Database belongs to another local repository");
+            if (!owner) {
+                if (context.dbPath !== context.defaultDbPath &&
+                    db.prepare("SELECT 1 FROM memories LIMIT 1").get()) {
+                    throw new Error("Unowned non-empty custom database; use the original database path or a new empty database");
+                }
+                db.prepare("INSERT INTO brain_owner VALUES (1, ?)").run(context.identity);
+            }
+        }).immediate();
+        scopedConnections.set(db, context);
+        let reachable;
+        db.function("brain_branch_visible", (branch, commit) => {
+            if (branch !== context.branch && branch !== "*")
+                return 0;
+            if (commit === null)
+                return context.commit === null || branch === "*" ? 1 : 0;
+            reachable ??= reachableCommits(context);
+            return typeof commit === "string" && reachable.has(commit) ? 1 : 0;
+        });
+        db.function("brain_safe_text", (content, summary, file, files, agent) => {
+            try {
+                const related = typeof files === "string" ? JSON.parse(files) : [];
+                if (!Array.isArray(related) ||
+                    related.some((f) => typeof f !== "string"))
+                    return 0;
+                const paths = [
+                    ...related,
+                    ...(typeof file === "string" ? [file] : []),
+                ];
+                assertSafeMemory(context.root, String(content), paths);
+                assertSafeText(String(summary));
+                assertSafeText(String(agent));
+                return 1;
+            }
+            catch {
+                return 0;
+            }
+        });
+        return db;
     }
-    if (repoRoot) {
-        return path.join(repoRoot, ".git", "brain.db");
+    catch (error) {
+        closeDb(db);
+        throw error;
     }
-    const configDir = path.join(os.homedir(), ".config", "local-brain");
-    return path.join(configDir, "brain.db");
 }
 // ─── Schema Migration ──────────────────────────────────────────────────────────
 /**
@@ -35,7 +100,6 @@ export function migrateDb(db) {
         .get();
     if (!tableCheck)
         return;
-    const existingColumns = new Set(db.prepare("PRAGMA table_info('memories')").all().map((c) => c.name));
     const migrations = [
         { name: "files", ddl: "ALTER TABLE memories ADD COLUMN files TEXT" },
         { name: "author", ddl: "ALTER TABLE memories ADD COLUMN author TEXT" },
@@ -63,12 +127,21 @@ export function migrateDb(db) {
         },
         {
             name: "last_validated",
-            ddl: "ALTER TABLE memories ADD COLUMN last_validated DATETIME DEFAULT CURRENT_TIMESTAMP",
+            ddl: "ALTER TABLE memories ADD COLUMN last_validated DATETIME",
         },
         // Phase 3 — multi-agent provenance
-        { name: "project_id", ddl: "ALTER TABLE memories ADD COLUMN project_id TEXT" },
-        { name: "agent", ddl: "ALTER TABLE memories ADD COLUMN agent TEXT NOT NULL DEFAULT 'unknown'" },
-        { name: "validated_by", ddl: "ALTER TABLE memories ADD COLUMN validated_by TEXT" },
+        {
+            name: "project_id",
+            ddl: "ALTER TABLE memories ADD COLUMN project_id TEXT",
+        },
+        {
+            name: "agent",
+            ddl: "ALTER TABLE memories ADD COLUMN agent TEXT NOT NULL DEFAULT 'unknown'",
+        },
+        {
+            name: "validated_by",
+            ddl: "ALTER TABLE memories ADD COLUMN validated_by TEXT",
+        },
         {
             name: "validation_count",
             ddl: "ALTER TABLE memories ADD COLUMN validation_count INTEGER NOT NULL DEFAULT 0",
@@ -77,24 +150,21 @@ export function migrateDb(db) {
             name: "contradiction_flag",
             ddl: "ALTER TABLE memories ADD COLUMN contradiction_flag INTEGER NOT NULL DEFAULT 0",
         },
-        { name: "contradiction_ids", ddl: "ALTER TABLE memories ADD COLUMN contradiction_ids TEXT" },
+        {
+            name: "contradiction_ids",
+            ddl: "ALTER TABLE memories ADD COLUMN contradiction_ids TEXT",
+        },
         {
             name: "importance_level",
             ddl: "ALTER TABLE memories ADD COLUMN importance_level TEXT NOT NULL DEFAULT 'medium'",
         },
     ];
-    for (const { name, ddl } of migrations) {
-        if (!existingColumns.has(name)) {
-            try {
+    db.transaction(() => {
+        const existingColumns = new Set(db.prepare("PRAGMA table_info('memories')").all().map((c) => c.name));
+        for (const { name, ddl } of migrations) {
+            if (!existingColumns.has(name))
                 db.exec(ddl);
-            }
-            catch (e) {
-                debugLog("db", "Migration column %s skipped (may already exist): %s", name, e instanceof Error ? e.message : String(e));
-            }
         }
-    }
-    // Ensure supplementary indexes exist
-    try {
         db.exec(`
       CREATE INDEX IF NOT EXISTS idx_memories_status          ON memories(status);
       CREATE INDEX IF NOT EXISTS idx_memories_file_path       ON memories(file_path);
@@ -108,10 +178,35 @@ export function migrateDb(db) {
       CREATE INDEX IF NOT EXISTS idx_memories_agent           ON memories(agent);
       CREATE INDEX IF NOT EXISTS idx_memories_contradiction   ON memories(contradiction_flag);
     `);
-    }
-    catch (e) {
-        debugLog("db", "Index creation race (safe to ignore): %s", e instanceof Error ? e.message : String(e));
-    }
+        db.exec(`
+      CREATE TABLE IF NOT EXISTS branch_ingested_commits (
+        branch TEXT NOT NULL, commit_hash TEXT NOT NULL, memory_count INTEGER NOT NULL,
+        PRIMARY KEY(branch, commit_hash)
+      );
+      CREATE TABLE IF NOT EXISTS memory_validations (
+        memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+        agent TEXT NOT NULL, evidence TEXT NOT NULL,
+        PRIMARY KEY(memory_id, agent, evidence)
+      );
+      CREATE TABLE IF NOT EXISTS memory_security_events (
+        id INTEGER PRIMARY KEY, source TEXT NOT NULL, event TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS brain_sessions (
+        id TEXT NOT NULL, revision INTEGER NOT NULL, branch TEXT NOT NULL, commit_hash TEXT,
+        agent TEXT NOT NULL, title TEXT NOT NULL, payload TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(id, revision)
+      );
+      CREATE INDEX IF NOT EXISTS idx_brain_sessions_branch ON brain_sessions(branch,id,revision);
+      CREATE TABLE IF NOT EXISTS brain_undo (
+        id INTEGER PRIMARY KEY, memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+        previous_status TEXT NOT NULL, applied_at TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0
+      );
+      PRAGMA user_version = 3;
+    `);
+        ensureFtsIndex(db);
+    }).immediate();
 }
 export const BASE_SCHEMA_SQL = `
 -- ============================================================
@@ -184,6 +279,69 @@ CREATE TABLE IF NOT EXISTS ingested_commits (
 // ─── Connection Management ────────────────────────────────────────────────────
 let _defaultDb = null;
 const _openDbs = new Set();
+/**
+ * Restrict the SQLite database and any existing WAL sidecar files to the
+ * current user. The database can contain private source-code context and
+ * engineering notes, so it must not inherit permissive umask defaults.
+ *
+ * SQLite creates WAL/SHM files alongside the database. Setting the database
+ * mode before enabling WAL ensures newly-created sidecars inherit restrictive
+ * permissions; existing sidecars are tightened as well.
+ */
+function secureDatabaseFiles(dbPath) {
+    // Windows does not implement POSIX owner/group/other mode bits.
+    if (process.platform === "win32")
+        return;
+    for (const filePath of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+        try {
+            chmodSync(filePath, 0o600);
+        }
+        catch (error) {
+            const code = error.code;
+            if (filePath !== dbPath && code === "ENOENT")
+                continue;
+            throw new Error(`Unable to restrict permissions on Local Brain database file: ${filePath}`, {
+                cause: error,
+            });
+        }
+    }
+}
+function openDatabase(dbPath) {
+    const db = new Database(dbPath);
+    try {
+        // Apply before schema initialization so SQLite-created WAL files inherit
+        // the private database mode rather than the process umask.
+        secureDatabaseFiles(dbPath);
+        const version = db.pragma("user_version", { simple: true });
+        if (version > 3)
+            throw new Error("Database was created by a newer Local Brain release");
+        if (version < 3 &&
+            db
+                .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memories'")
+                .get()) {
+            const backup = dbPath + ".pre-v3-" + randomUUID() + ".bak";
+            writeFileSync(backup, "", { mode: 0o600, flag: "wx" });
+            try {
+                db.prepare("VACUUM INTO ?").run(backup);
+            }
+            catch (error) {
+                unlinkSync(backup);
+                throw error;
+            }
+        }
+        db.exec(BASE_SCHEMA_SQL);
+        migrateDb(db);
+        db.pragma("journal_mode = WAL");
+        db.pragma("synchronous = NORMAL");
+        db.pragma("temp_store = MEMORY");
+        secureDatabaseFiles(dbPath);
+        return db;
+    }
+    catch (error) {
+        db.close();
+        throw error;
+    }
+}
 export function getDb(dbPath) {
     if (!dbPath) {
         if (_defaultDb && _defaultDb.open)
@@ -191,12 +349,7 @@ export function getDb(dbPath) {
         const resolvedPath = resolveDbPath();
         const dir = path.dirname(resolvedPath);
         mkdirSync(dir, { recursive: true });
-        const db = new Database(resolvedPath);
-        db.exec(BASE_SCHEMA_SQL);
-        migrateDb(db);
-        db.pragma("journal_mode = WAL");
-        db.pragma("synchronous = NORMAL");
-        db.pragma("temp_store = MEMORY");
+        const db = openDatabase(resolvedPath);
         _defaultDb = db;
         _openDbs.add(db);
         return db;
@@ -204,12 +357,7 @@ export function getDb(dbPath) {
     const resolvedPath = path.resolve(dbPath);
     const dir = path.dirname(resolvedPath);
     mkdirSync(dir, { recursive: true });
-    const db = new Database(resolvedPath);
-    db.exec(BASE_SCHEMA_SQL);
-    migrateDb(db);
-    db.pragma("journal_mode = WAL");
-    db.pragma("synchronous = NORMAL");
-    db.pragma("temp_store = MEMORY");
+    const db = openDatabase(resolvedPath);
     _openDbs.add(db);
     return db;
 }
@@ -239,12 +387,17 @@ export function closeDb(targetDb) {
     }
 }
 export function insertMemory(db, fields, embedding) {
+    if (scopedConnections.has(db) &&
+        fields.supersedes_id &&
+        !getMemoryById(db, fields.supersedes_id))
+        throw new Error("Superseded memory not found in current branch");
     const embeddingBuffer = embedding
         ? Buffer.from(embedding.buffer, embedding.byteOffset, embedding.byteLength)
         : null;
     const filesJson = Array.isArray(fields.files)
         ? JSON.stringify(fields.files)
-        : (fields.files ?? (fields.file_path ? JSON.stringify([fields.file_path]) : null));
+        : (fields.files ??
+            (fields.file_path ? JSON.stringify([fields.file_path]) : null));
     const stmt = db.prepare(`
     INSERT INTO memories
       (category, content, summary, file_path, files, package_scope,
@@ -280,8 +433,12 @@ export function insertMemory(db, fields, embedding) {
         contradiction_flag: fields.contradiction_flag ?? 0,
         contradiction_ids: fields.contradiction_ids ?? null,
         importance_level: fields.importance_level ?? "medium",
-        confidence: typeof fields.confidence === "number" ? Math.max(0, Math.min(1, fields.confidence)) : 1.0,
-        importance: typeof fields.importance === "number" ? Math.max(0.1, Math.min(2.0, fields.importance)) : 1.0,
+        confidence: typeof fields.confidence === "number"
+            ? Math.max(0, Math.min(1, fields.confidence))
+            : 1.0,
+        importance: typeof fields.importance === "number"
+            ? Math.max(0.1, Math.min(2.0, fields.importance))
+            : 1.0,
         quality_score: typeof fields.quality_score === "number" ? fields.quality_score : 1.0,
         status: fields.status ?? "active",
         source: fields.source ?? "git-ingest",
@@ -303,7 +460,9 @@ export function insertEmbedding(db, id, embedding) {
     db.prepare("UPDATE memories SET embedding = ? WHERE id = ?").run(buffer, id);
 }
 export function getMemoryById(db, id) {
-    return db.prepare("SELECT * FROM memories WHERE id = ?").get(id) ?? null;
+    return (db
+        .prepare("SELECT * FROM memories WHERE id = ?" + branchFilter(db))
+        .get(id) ?? null);
 }
 export function updateMemory(db, id, fields) {
     const updates = [];
@@ -342,18 +501,18 @@ export function getActiveMemoriesByFile(db, filePath) {
     return db
         .prepare(`
     SELECT * FROM memories
-    WHERE (file_path = ? OR files LIKE ?) AND status = 'active'
+    WHERE (file_path = ? OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(files) THEN files ELSE '[]' END) WHERE value = ?)) AND status = 'active' ${branchFilter(db)}
     ORDER BY created_at DESC
   `)
-        .all(filePath, `%"${filePath}"%`);
+        .all(filePath, filePath);
 }
 export function pruneByStatus(db, status) {
     let stmt;
     if (status === "all") {
-        stmt = db.prepare("DELETE FROM memories WHERE status != 'active'");
+        stmt = db.prepare("DELETE FROM memories WHERE status != 'active'" + branchFilter(db));
     }
     else {
-        stmt = db.prepare("DELETE FROM memories WHERE status = ?");
+        stmt = db.prepare("DELETE FROM memories WHERE status = ?" + branchFilter(db));
     }
     const result = status === "all" ? stmt.run() : stmt.run(status);
     return result.changes;
@@ -368,14 +527,18 @@ export function forgetMemory(db, options) {
     }
     else if (filePath) {
         const rows = db
-            .prepare("SELECT id FROM memories WHERE file_path = ? OR files LIKE ?")
-            .all(filePath, `%"${filePath}"%`);
+            .prepare("SELECT id FROM memories WHERE (file_path = ? OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(files) THEN files ELSE '[]' END) WHERE value = ?))" +
+            branchFilter(db))
+            .all(filePath, filePath);
         targetIds = rows.map((r) => r.id);
     }
     else if (query) {
-        const pattern = `%${query.trim()}%`;
+        const pattern = query.trim();
+        if (!pattern)
+            return { count: 0, affectedIds: [] };
         const rows = db
-            .prepare("SELECT id FROM memories WHERE content LIKE ? OR summary LIKE ?")
+            .prepare("SELECT id FROM memories WHERE (instr(content, ?) > 0 OR instr(summary, ?) > 0)" +
+            branchFilter(db))
             .all(pattern, pattern);
         targetIds = rows.map((r) => r.id);
     }
@@ -387,8 +550,19 @@ export function forgetMemory(db, options) {
         db.prepare(`DELETE FROM memories WHERE id IN (${placeholders})`).run(...targetIds);
     }
     else {
-        const placeholders = targetIds.map(() => "?").join(",");
-        db.prepare(`UPDATE memories SET status = 'deprecated', updated_at = CURRENT_TIMESTAMP WHERE id IN (${placeholders})`).run(...targetIds);
+        db.transaction(() => {
+            const scoped = scopedConnections.has(db);
+            for (const target of targetIds) {
+                const before = getMemoryById(db, target);
+                if (!before || before.status === "deprecated")
+                    continue;
+                db.prepare("UPDATE memories SET status = 'deprecated', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(target);
+                if (scoped) {
+                    const after = getMemoryById(db, target);
+                    db.prepare("INSERT INTO brain_undo(memory_id,previous_status,applied_at) VALUES (?,?,?)").run(target, before.status, after?.updated_at);
+                }
+            }
+        }).immediate();
     }
     return { count: targetIds.length, affectedIds: targetIds };
 }
@@ -398,7 +572,7 @@ export function findDuplicateMemory(db, embedding, content, filePath, similarity
     const exactRow = db
         .prepare(`
     SELECT * FROM memories
-    WHERE status = 'active'
+    WHERE status = 'active' ${branchFilter(db)} ${safeReadFilter(db)}
       AND LOWER(TRIM(content)) = ?
       ${filePath ? "AND (file_path = ? OR file_path IS NULL)" : ""}
     LIMIT 1
@@ -413,7 +587,7 @@ export function findDuplicateMemory(db, embedding, content, filePath, similarity
     const candidateRows = db
         .prepare(`
     SELECT * FROM memories
-    WHERE status = 'active'
+    WHERE status = 'active' ${branchFilter(db)} ${safeReadFilter(db)}
       ${filePath ? "AND (file_path = ? OR file_path IS NULL)" : ""}
   `)
         .all(...(filePath ? [filePath] : []));
@@ -438,9 +612,13 @@ export function mergeMemory(db, existingId, newFields) {
     const existing = getMemoryById(db, existingId);
     if (!existing)
         return;
-    const mergedConfidence = Math.max(existing.confidence, newFields.confidence ?? 1.0);
+    const mergedConfidence = scopedConnections.has(db)
+        ? existing.confidence
+        : Math.max(existing.confidence, newFields.confidence ?? 1.0);
     const mergedImportance = Math.max(existing.importance, newFields.importance ?? 1.0);
-    const mergedSummary = newFields.summary.length > existing.summary.length ? newFields.summary : existing.summary;
+    const mergedSummary = newFields.summary.length > existing.summary.length
+        ? newFields.summary
+        : existing.summary;
     let existingFiles = [];
     try {
         if (existing.files)
@@ -477,13 +655,22 @@ export function getDbStats(db) {
       SUM(CASE WHEN superseded_by IS NOT NULL         THEN 1 ELSE 0 END) AS superseded,
       SUM(CASE WHEN validation_count > 0              THEN 1 ELSE 0 END) AS validated,
       SUM(CASE WHEN contradiction_flag = 1            THEN 1 ELSE 0 END) AS contradicted
-    FROM memories
+    FROM memories WHERE 1=1 ${branchFilter(db)}
   `)
         .get();
-    const commits = db.prepare("SELECT COUNT(*) AS c FROM ingested_commits").get();
-    const snapshots = db.prepare("SELECT COUNT(*) AS c FROM file_snapshots").get();
+    const scope = scopedConnections.get(db);
+    const commits = (scope
+        ? db
+            .prepare("SELECT COUNT(*) AS c FROM branch_ingested_commits WHERE branch = ?")
+            .get(scope.branch)
+        : db.prepare("SELECT COUNT(*) AS c FROM ingested_commits").get());
+    const snapshots = (scope
+        ? db
+            .prepare("SELECT COUNT(*) AS c FROM file_snapshots WHERE CASE WHEN json_valid(file_path) THEN json_extract(file_path, '$[0]') END = ?")
+            .get(scope.branch)
+        : db.prepare("SELECT COUNT(*) AS c FROM file_snapshots").get());
     const agentRows = db
-        .prepare(`SELECT agent, COUNT(*) AS cnt FROM memories GROUP BY agent`)
+        .prepare(`SELECT agent, COUNT(*) AS cnt FROM memories WHERE 1=1 ${branchFilter(db)} GROUP BY agent`)
         .all();
     const agent_breakdown = {};
     for (const row of agentRows) {
@@ -544,7 +731,9 @@ export function detectContradictions(db, embedding, newContent, projectId) {
     const query = projectId
         ? `SELECT * FROM memories WHERE status = 'active' AND (project_id = ? OR project_id IS NULL)`
         : `SELECT * FROM memories WHERE status = 'active'`;
-    const rows = (projectId ? db.prepare(query).all(projectId) : db.prepare(query).all());
+    const rows = (projectId
+        ? db.prepare(query + branchFilter(db) + safeReadFilter(db)).all(projectId)
+        : db.prepare(query + branchFilter(db) + safeReadFilter(db)).all());
     const contradictedIds = [];
     for (const row of rows) {
         if (!row.embedding)
@@ -588,6 +777,9 @@ export function getMemoriesByAgent(db, agentId) {
 }
 // ─── File Snapshots ────────────────────────────────────────────────────────────
 export function upsertFileSnapshot(db, filePath, commitHash, lineCount) {
+    const scope = scopedConnections.get(db);
+    if (scope)
+        filePath = JSON.stringify([scope.branch, filePath]);
     db.prepare(`
     INSERT INTO file_snapshots (file_path, commit_hash, line_count)
     VALUES (?, ?, ?)
@@ -598,16 +790,31 @@ export function upsertFileSnapshot(db, filePath, commitHash, lineCount) {
   `).run(filePath, commitHash, lineCount);
 }
 export function getFileSnapshot(db, filePath) {
+    const scope = scopedConnections.get(db);
+    if (scope)
+        filePath = JSON.stringify([scope.branch, filePath]);
     return (db
         .prepare("SELECT * FROM file_snapshots WHERE file_path = ?")
         .get(filePath) ?? null);
 }
 // ─── Ingestion Log ─────────────────────────────────────────────────────────────
 export function isCommitIngested(db, hash) {
-    const row = db.prepare("SELECT 1 FROM ingested_commits WHERE commit_hash = ?").get(hash);
+    const scope = scopedConnections.get(db);
+    const row = scope
+        ? db
+            .prepare("SELECT 1 FROM branch_ingested_commits WHERE branch = ? AND commit_hash = ?")
+            .get(scope.branch, hash)
+        : db
+            .prepare("SELECT 1 FROM ingested_commits WHERE commit_hash = ?")
+            .get(hash);
     return row !== undefined;
 }
 export function markCommitIngested(db, hash, count) {
+    const scope = scopedConnections.get(db);
+    if (scope) {
+        db.prepare("INSERT OR IGNORE INTO branch_ingested_commits VALUES (?, ?, ?)").run(scope.branch, hash, count);
+        return;
+    }
     db.prepare(`
     INSERT OR IGNORE INTO ingested_commits (commit_hash, memory_count)
     VALUES (?, ?)

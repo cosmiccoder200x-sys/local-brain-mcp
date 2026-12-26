@@ -16,22 +16,25 @@
  *  local-brain prune    — remove stale/deprecated memories
  */
 import { program } from "commander";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, } from "fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { simpleGit } from "simple-git";
-import { getDb, resolveDbPath, pruneByStatus, insertMemory, insertEmbedding, forgetMemory, getDbStats, validateMemory, } from "./db.js";
-import { embed, estimateTokens } from "./embeddings.js";
+import { getProjectDb, branchFilter, safeReadFilter, resolveDbPath, pruneByStatus, forgetMemory, getDbStats, } from "./db.js";
 import { ingestGitHistory } from "./git-ingest.js";
 import { runInvalidationPass } from "./invalidation.js";
 import { recallMemories, formatRecallMarkdown, traceFile } from "./recall.js";
-import { derivePackageScope } from "./scoping.js";
-import { evaluateMemoryQuality, detectImportanceLevel } from "./quality.js";
-import { detectAgent, normalizeAgentId, getProjectId, } from "./provenance.js";
+import { detectAgent, normalizeAgentId, getProjectId } from "./provenance.js";
 import { headerBanner, compactMark, success, warning, error, muted, highlight, heading, label, keyVal, statusDot, badge, setColorEnabled, isColorSupported, } from "./theme.js";
 import { ENGINES_NODE, VERSION } from "./version.js";
 import { debugLog } from "./debug.js";
+import { resolveProjectContext } from "./core/project-context.js";
+import { registerSession3Commands } from "./core/session3-cli.js";
+import { registerSession2Commands } from "./core/session2-cli.js";
+import { configureEditor } from "./core/setup.js";
+import { learnMemory, attestMemory } from "./core/memory-service.js";
+import { safeRelativePath, assertSafeText } from "./security/firewall.js";
 // ─── Time Ago Utility ─────────────────────────────────────────────────────────
 function timeAgo(dateStr) {
     try {
@@ -88,11 +91,11 @@ const EDITOR_TARGETS = [
         key: "mcpServers",
     },
 ];
-function buildMcpEntry(serverPath) {
+function buildMcpEntry(serverPath, root, dbPath) {
     return {
         command: "node",
         args: [serverPath],
-        env: {},
+        env: { LOCAL_BRAIN_REPO_ROOT: root, LOCAL_BRAIN_DB_PATH: dbPath },
     };
 }
 function writePostCommitHook(repoPath) {
@@ -111,7 +114,11 @@ if [ -x "$LB_BIN" ]; then
 fi
 `;
     mkdirSync(hooksDir, { recursive: true });
-    writeFileSync(hookPath, script, { mode: 0o755 });
+    if (existsSync(hookPath)) {
+        console.log("  Existing post-commit hook preserved; manually chain local-brain ingest if needed.");
+        return;
+    }
+    writeFileSync(hookPath, script, { mode: 0o755, flag: "wx" });
     console.log(`  ${success("✓")} post-commit hook installed at ${muted(hookPath)}`);
 }
 // ─── CLI Program ──────────────────────────────────────────────────────────────
@@ -135,9 +142,10 @@ program
     .action(async (opts) => {
     const __dirname = path.dirname(fileURLToPath(import.meta.url));
     const serverEntrypoint = path.resolve(__dirname, "mcp-server.js");
-    const repoPath = path.resolve(opts.repo);
-    const dbPath = resolveDbPath(repoPath);
-    const db = getDb(dbPath);
+    const context = resolveProjectContext(opts.repo);
+    const repoPath = context.root;
+    const dbPath = context.dbPath;
+    const db = getProjectDb(context);
     const stats = getDbStats(db);
     const projectId = getProjectId(repoPath);
     console.log("\n" + headerBanner() + "\n");
@@ -152,41 +160,36 @@ program
     console.log(`  ${keyVal("AGENTS", Object.keys(stats.agent_breakdown).length)}\n`);
     console.log(`  ${heading("AI Editors & Configs:")}`);
     let detected = 0;
-    const entry = buildMcpEntry(serverEntrypoint);
+    const entry = buildMcpEntry(serverEntrypoint, repoPath, dbPath);
     for (const editor of EDITOR_TARGETS) {
         const dir = path.dirname(editor.configPath);
         if (!existsSync(dir) && !existsSync(editor.configPath)) {
             console.log(`  ${muted("⏭")}  ${muted(editor.name)} — not found`);
             continue;
         }
-        let config = {};
-        if (existsSync(editor.configPath)) {
-            try {
-                config = JSON.parse(readFileSync(editor.configPath, "utf8"));
-            }
-            catch (e) {
-                debugLog("cli", "Failed to parse editor config %s: %s", editor.configPath, e instanceof Error ? e.message : String(e));
-                config = {};
-            }
+        try {
+            const name = "local-brain-" + context.localId;
+            configureEditor(editor.configPath, editor.key, name, entry);
         }
-        const key = editor.key;
-        if (!config[key] || typeof config[key] !== "object") {
-            config[key] = {};
+        catch {
+            console.warn(`  Skipped ${editor.name}: invalid or unwritable configuration; original preserved.`);
+            continue;
         }
-        config[key]["local-brain"] = entry;
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(editor.configPath, JSON.stringify(config, null, 2));
         console.log(`  ${success("✓")} ${highlight(editor.name)} — config updated at ${muted(editor.configPath)}`);
         detected++;
     }
     if (detected === 0) {
         console.log(`\n  ${muted("ℹ No standard AI editor config paths found.")}`);
         console.log(`    Add local-brain to your editor's MCP config:`);
-        console.log(JSON.stringify({ "local-brain": entry }, null, 2));
+        console.log(JSON.stringify({ ["local-brain-" + context.localId]: entry }, null, 2));
     }
     if (opts.hook !== false) {
         const gitDir = path.join(repoPath, ".git");
-        if (existsSync(gitDir)) {
+        if (existsSync(gitDir) &&
+            statSync(gitDir).isDirectory() &&
+            !(await simpleGit(repoPath)
+                .raw(["config", "--get", "core.hooksPath"])
+                .catch(() => "")).trim()) {
             writePostCommitHook(repoPath);
         }
         else {
@@ -205,7 +208,8 @@ program
     .option("--verbose", "Show per-commit log")
     .option("--quiet", "Suppress all output")
     .action(async (opts) => {
-    const repoPath = path.resolve(opts.repo);
+    const context = resolveProjectContext(opts.repo);
+    const repoPath = context.root;
     const maxCommits = parseInt(opts.commits, 10) || 500;
     const since = opts.since;
     const verbose = !opts.quiet && Boolean(opts.verbose);
@@ -215,7 +219,7 @@ program
         console.log(`   ${keyVal("Since", since, 8)}`);
         console.log(`   ${keyVal("Max", `${maxCommits} commits`, 8)}\n`);
     }
-    const db = getDb(resolveDbPath(repoPath));
+    const db = getProjectDb(context);
     const result = await ingestGitHistory(db, {
         repoPath,
         maxCommits,
@@ -240,12 +244,13 @@ program
     .option("--max <n>", "Max results", "5")
     .option("--agent <name>", "Filter by agent")
     .action(async (text, opts) => {
-    const repoPath = path.resolve(opts.repo);
-    const db = getDb(resolveDbPath(repoPath));
+    const context = resolveProjectContext(opts.repo);
+    const db = getProjectDb(context);
+    assertSafeText(text);
     const start = performance.now();
     const result = await recallMemories(db, {
         query: text,
-        file_path: opts.file,
+        file_path: opts.file ? safeRelativePath(opts.file) : undefined,
         max_items: parseInt(opts.max, 10),
         agent_filter: opts.agent,
     });
@@ -263,41 +268,23 @@ program
     .option("--file <path>", "Associated file path")
     .option("--agent <name>", "Agent identity (claude-code, cursor, antigravity, etc.)")
     .option("--importance-level <level>", "Importance level (low|medium|high|critical)")
+    .option("--repository-wide", "Explicitly share a convention across repository branches")
     .option("--confidence <float>", "Confidence 0.0 to 1.0", "1.0")
     .option("--importance <float>", "Importance 0.1 to 2.0", "1.0")
     .action(async (lesson, opts) => {
-    const repoPath = path.resolve(opts.repo);
-    const db = getDb(resolveDbPath(repoPath));
-    const category = opts.category;
-    const filePath = opts.file ?? null;
-    const agent = opts.agent ? normalizeAgentId(opts.agent) : detectAgent();
-    const importance_level = opts.importanceLevel || detectImportanceLevel(lesson);
-    const quality = evaluateMemoryQuality(lesson, category);
-    if (!quality.isQuality) {
-        console.error(`\n  ${warning("▲")} ${error("Memory rejected")}: ${muted(quality.reason ?? "Quality threshold not met")}\n`);
-        process.exit(1);
-    }
-    const embedding = embed(lesson);
-    const packageScope = derivePackageScope(filePath);
-    const projectId = getProjectId(repoPath);
-    const id = insertMemory(db, {
-        category,
-        content: lesson,
-        summary: lesson.slice(0, 400),
-        file_path: filePath,
-        package_scope: packageScope,
-        project_id: projectId,
-        agent,
-        importance_level,
-        confidence: parseFloat(opts.confidence),
-        importance: parseFloat(opts.importance),
-        quality_score: quality.score,
-        status: "active",
-        source: "manual",
-        token_count: estimateTokens(lesson),
-    }, embedding);
-    insertEmbedding(db, id, embedding);
-    console.log(`\n  ${success("✓")} ${highlight(`Stored memory #${id}`)} ${muted(`[agent: ${agent}, importance: ${importance_level}, quality: ${quality.score}]`)}\n`);
+    const context = resolveProjectContext(opts.repo);
+    const db = getProjectDb(context);
+    const result = learnMemory(db, context, {
+        lesson,
+        category: opts.category,
+        filePath: opts.file ? safeRelativePath(opts.file) : undefined,
+        agent: opts.agent ?? detectAgent(),
+        importanceLevel: opts.importanceLevel,
+        repositoryWide: Boolean(opts.repositoryWide),
+        confidence: Number(opts.confidence),
+        importance: Number(opts.importance),
+    });
+    console.log(`Memory #${result.id} ${result.merged ? "merged" : "stored"}`);
 });
 // ── validate ──────────────────────────────────────────────────────────────────
 program
@@ -305,18 +292,19 @@ program
     .description("Validate that a memory was helpful and correct")
     .option("--repo <path>", "Repo root", process.cwd())
     .option("--agent <name>", "Validating agent identifier", "cli")
+    .option("--evidence <text>", "Independent evidence supporting this memory")
     .action((idStr, opts) => {
     const numId = parseInt(idStr, 10);
     if (isNaN(numId) || numId <= 0) {
         console.error(`\n  ${error("✖")} ${error("Please provide a valid positive integer memory ID.")}\n`);
         process.exit(1);
     }
-    const repoPath = path.resolve(opts.repo);
-    const db = getDb(resolveDbPath(repoPath));
+    const context = resolveProjectContext(opts.repo);
+    const db = getProjectDb(context);
     const agent = normalizeAgentId(opts.agent);
-    const ok = validateMemory(db, numId, agent);
+    const ok = attestMemory(db, numId, agent, opts.evidence);
     if (ok) {
-        console.log(`\n  ${success("✓")} ${highlight(`Memory #${numId}`)} validated by '${agent}'. Confidence boosted.\n`);
+        console.log(`\n  ${success("✓")} ${highlight(`Memory #${numId}`)} validated by '${agent}'. Confidence boost requires independent evidence.\n`);
     }
     else {
         console.error(`\n  ${error("✖")} Memory #${numId} not found.\n`);
@@ -333,8 +321,8 @@ program
     .option("--status <status>", "Filter by status (active|stale|deprecated)", "active")
     .option("--limit <n>", "Max records to display", "20")
     .action((opts) => {
-    const repoPath = path.resolve(opts.repo);
-    const db = getDb(resolveDbPath(repoPath));
+    const context = resolveProjectContext(opts.repo);
+    const db = getProjectDb(context);
     const limit = parseInt(opts.limit, 10) || 20;
     const ALLOWED_STATUSES = new Set(["active", "stale", "deprecated", "all"]);
     const status = ALLOWED_STATUSES.has(opts.status) ? opts.status : "active";
@@ -350,7 +338,7 @@ program
         params.push(opts.category);
     }
     params.push(boundedLimit);
-    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const whereClause = `WHERE 1=1 ${branchFilter(db)} ${safeReadFilter(db)}${conditions.length ? " AND " + conditions.join(" AND ") : ""}`;
     const sql = `SELECT * FROM memories ${whereClause} ORDER BY created_at DESC LIMIT ?`;
     const rows = db.prepare(sql).all(...params);
     console.log(`\n${compactMark()} ${highlight(`Stored Memories (${rows.length} records)`)}:\n`);
@@ -360,7 +348,9 @@ program
     }
     for (const r of rows) {
         const file = r.file_path ?? "general";
-        const val = (r.validation_count ?? 0) > 0 ? ` ${success(`[val: ${r.validation_count}×]`)}` : "";
+        const val = (r.validation_count ?? 0) > 0
+            ? ` ${success(`[val: ${r.validation_count}×]`)}`
+            : "";
         const cFlag = r.contradiction_flag === 1 ? ` ${warning("[⚠️ CONTRADICTION]")}` : "";
         const agTag = muted(`[${r.agent ?? "unknown"}]`);
         const catTag = muted(`(${r.category} | ${file})`);
@@ -374,22 +364,30 @@ program
     .description("Show full chronological memory history for a file")
     .option("--repo <path>", "Repo root", process.cwd())
     .action((filePath, opts) => {
-    const repoPath = path.resolve(opts.repo);
-    const db = getDb(resolveDbPath(repoPath));
-    const memories = traceFile(db, filePath);
+    const context = resolveProjectContext(opts.repo);
+    const db = getProjectDb(context);
+    const memories = traceFile(db, safeRelativePath(filePath));
     if (memories.length === 0) {
         console.log(`\n  ${muted(`No memories recorded for ${filePath}`)}\n`);
         return;
     }
     console.log(`\n${compactMark()} ${heading(`Memory Trace: ${filePath}`)}\n`);
     for (const m of memories) {
-        const statusTag = m.status !== "active" ? ` ${badge(m.status.toUpperCase(), "warning")}` : "";
+        const statusTag = m.status !== "active"
+            ? ` ${badge(m.status.toUpperCase(), "warning")}`
+            : "";
         const supersededTag = m.superseded_by
             ? ` ${badge(`SUPERSEDED by #${m.superseded_by}`, "muted")}`
             : "";
-        const agentTag = m.agent && m.agent !== "unknown" ? ` ${muted(`[agent: ${m.agent}]`)}` : "";
-        const valTag = (m.validation_count ?? 0) > 0 ? ` ${success(`[validated: ${m.validation_count}×]`)}` : "";
-        const commitTag = m.commit_hash ? ` ${muted(`@ ${m.commit_hash.slice(0, 7)}`)}` : "";
+        const agentTag = m.agent && m.agent !== "unknown"
+            ? ` ${muted(`[agent: ${m.agent}]`)}`
+            : "";
+        const valTag = (m.validation_count ?? 0) > 0
+            ? ` ${success(`[validated: ${m.validation_count}×]`)}`
+            : "";
+        const commitTag = m.commit_hash
+            ? ` ${muted(`@ ${m.commit_hash.slice(0, 7)}`)}`
+            : "";
         console.log(`  • ${highlight(`#${m.id}`)} ${muted(`[${m.category}]`)}${statusTag}${supersededTag}${agentTag}${valTag}${commitTag}: ${m.summary.slice(0, 180)}`);
     }
     console.log("");
@@ -403,13 +401,16 @@ program
     .option("--file <path>", "File path")
     .option("--query <text>", "Text search pattern")
     .option("--hard", "Permanently delete instead of marking deprecated")
+    .option("--confirm", "Confirm bulk permanent deletion")
     .action((opts) => {
-    const repoPath = path.resolve(opts.repo);
-    const db = getDb(resolveDbPath(repoPath));
+    const context = resolveProjectContext(opts.repo);
+    const db = getProjectDb(context);
     const id = opts.id ? parseInt(opts.id, 10) : undefined;
+    if (opts.hard && !id && !opts.confirm)
+        throw new Error("Bulk permanent deletion requires --confirm");
     const res = forgetMemory(db, {
         id,
-        filePath: opts.file,
+        filePath: opts.file ? safeRelativePath(opts.file) : undefined,
         query: opts.query,
         hardDelete: Boolean(opts.hard),
     });
@@ -436,7 +437,9 @@ program
                 const config = JSON.parse(readFileSync(editor.configPath, "utf8"));
                 const key = editor.key;
                 const servers = config[key];
-                const configured = Boolean(servers && servers["local-brain"]);
+                const configured = Boolean(servers &&
+                    (servers["local-brain"] ||
+                        Object.keys(servers).some((k) => k.startsWith("local-brain-"))));
                 console.log(`    • ${editor.name.padEnd(18)}: ${configured ? success("✓ CONFIGURED") : warning("▲ FILE EXISTS, MCP NOT LINKED")}`);
             }
             catch (e) {
@@ -456,9 +459,10 @@ program
     .description("Show brain DB statistics and agent breakdown")
     .option("--repo <path>", "Repo root", process.cwd())
     .action(async (opts) => {
-    const repoPath = path.resolve(opts.repo);
-    const dbPath = resolveDbPath(repoPath);
-    const db = getDb(dbPath);
+    const context = resolveProjectContext(opts.repo);
+    const repoPath = context.root;
+    const dbPath = context.dbPath;
+    const db = getProjectDb(context);
     const stats = getDbStats(db);
     const projectId = getProjectId(repoPath);
     let sizeKb = "0.0";
@@ -507,7 +511,7 @@ program
     // Recent knowledge from database (never fabricated)
     try {
         const recentRows = db
-            .prepare(`SELECT summary, agent, created_at FROM memories WHERE status = 'active' ORDER BY created_at DESC LIMIT 3`)
+            .prepare(`SELECT summary, agent, created_at FROM memories WHERE status = 'active' ${branchFilter(db)} ${safeReadFilter(db)} ORDER BY created_at DESC LIMIT 3`)
             .all();
         if (recentRows.length > 0) {
             console.log(`${heading("RECENT KNOWLEDGE")}`);
@@ -530,11 +534,16 @@ program
     .option("--repo <path>", "Repo root", process.cwd())
     .option("--status <status>", "Which to remove (stale, deprecated, all)", "stale")
     .option("--invalidate", "Run git invalidation pass first")
+    .option("--confirm", "Confirm pruning all inactive memories")
     .action(async (opts) => {
-    const repoPath = path.resolve(opts.repo);
-    const db = getDb(resolveDbPath(repoPath));
+    const context = resolveProjectContext(opts.repo);
+    const db = getProjectDb(context);
+    if (!["stale", "deprecated", "all"].includes(opts.status))
+        throw new Error("Invalid prune status");
+    if (opts.status === "all" && !opts.confirm)
+        throw new Error("Pruning all inactive memories requires --confirm");
     if (opts.invalidate) {
-        const git = simpleGit(repoPath);
+        const git = simpleGit(context.root);
         const inv = await runInvalidationPass(db, git);
         console.log(`\n${compactMark()} ${highlight("Git Invalidation Pass")}:`);
         console.log(`     ${label("Files checked", 20)} ${highlight(inv.checkedFiles)}`);
@@ -544,10 +553,14 @@ program
     const removed = pruneByStatus(db, opts.status);
     console.log(`\n  ${success("✓")} ${highlight(`Pruned ${removed} ${opts.status} memories.`)}\n`);
 });
+registerSession2Commands(program);
+registerSession3Commands(program);
 // Custom help formatting
 program.configureHelp({
-    formatHelp: (cmd, helper) => {
-        const title = isColorSupported() ? highlight("Local Brain MCP") : "Local Brain MCP";
+    formatHelp: (_cmd, _helper) => {
+        const title = isColorSupported()
+            ? highlight("Local Brain MCP")
+            : "Local Brain MCP";
         const desc = isColorSupported()
             ? muted("Shared memory for AI coding agents")
             : "Shared memory for AI coding agents";
@@ -566,6 +579,19 @@ program.configureHelp({
             ["status [options]", "Show memory status and agent breakdown"],
             ["prune [options]", "Remove stale or deprecated memories"],
             ["doctor", "Run system diagnostics and verify MCP editor configurations"],
+            ["checkpoint <file>", "Save structured JSON session state"],
+            ["resume <id>", "Resume a session checkpoint"],
+            ["sessions", "List branch-local sessions"],
+            ["export <file>", "Export sanitized active memories"],
+            ["import <file>", "Import portable memory"],
+            ["backup <file>", "Create a private SQLite backup"],
+            ["restore <source> <destination>", "Restore to a new database"],
+            ["audit", "Check database integrity"],
+            ["explain <query>", "Explain hybrid search"],
+            ["undo <id>", "Reverse supported soft deprecation"],
+            ["studio", "Start the private localhost dashboard"],
+            ["agent-config <agent>", "Preview or write project MCP setup"],
+            ["agent-check", "Check project MCP configuration"],
         ];
         const options = [
             ["--no-color", "Disable color output"],
@@ -595,5 +621,8 @@ ${optLines}
 `;
     },
 });
-program.parse();
+program.parseAsync().catch((err) => {
+    console.error(err instanceof Error ? err.message : "Command failed");
+    process.exitCode = 1;
+});
 //# sourceMappingURL=cli.js.map

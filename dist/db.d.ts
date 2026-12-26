@@ -5,9 +5,15 @@
  * stored directly as Float32Array BLOBs for fast zero-dependency local search.
  */
 import Database from "better-sqlite3";
+import { type ProjectContext } from "./core/project-context.js";
 import type { AgentId, ImportanceLevel } from "./provenance.js";
 export type { AgentId, ImportanceLevel } from "./provenance.js";
 export declare function resolveDbPath(repoRoot?: string): string;
+/** Unscoped database primitives are retained for internal tests and migrations. */
+export declare function branchFilter(db: Database.Database): string;
+export declare function safeReadFilter(db: Database.Database): string;
+export declare function recordRejectedMemory(db: Database.Database, source: "manual" | "git-ingest"): void;
+export declare function getProjectDb(context: ProjectContext): Database.Database;
 export type MemoryCategory = "fix" | "architecture" | "convention" | "bug" | "manual";
 export type MemoryStatus = "active" | "stale" | "deprecated";
 export type MemorySource = "git-ingest" | "manual" | "session";
