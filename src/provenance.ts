@@ -36,6 +36,9 @@ export type ImportanceLevel = (typeof IMPORTANCE_LEVELS)[number];
  * Never throws — agent identity is always optional.
  */
 export function detectAgent(): AgentId {
+  // Explicit project-specific editor configuration takes precedence.
+  if (process.env.LOCAL_BRAIN_AGENT)
+    return normalizeAgentId(process.env.LOCAL_BRAIN_AGENT);
   // Claude Code sets CLAUDE_CODE_VERSION or similar
   if (process.env.CLAUDE_CODE_VERSION || process.env.CLAUDE_SESSION_ID) {
     return "claude-code";
@@ -55,10 +58,6 @@ export function detectAgent(): AgentId {
   // Windsurf
   if (process.env.WINDSURF_SESSION_ID || process.env.CODEIUM_SESSION) {
     return "windsurf";
-  }
-  // Explicit override for all agents
-  if (process.env.LOCAL_BRAIN_AGENT) {
-    return process.env.LOCAL_BRAIN_AGENT;
   }
   return "unknown";
 }
@@ -104,7 +103,7 @@ export function getProjectId(repoRoot?: string): string {
         if (existsSync(configPath)) {
           const config = readFileSync(configPath, "utf8");
           const remoteMatch = config.match(
-            /\[remote\s+["']?origin["']?\][^[]*\burl\s*=\s*([^\r\n]+)/i
+            /\[remote\s+["']?origin["']?\][^[]*\burl\s*=\s*([^\r\n]+)/i,
           );
           if (remoteMatch && remoteMatch[1]) {
             remote = remoteMatch[1].trim();
@@ -115,7 +114,7 @@ export function getProjectId(repoRoot?: string): string {
       debugLog(
         "provenance",
         "Failed to read git config from disk: %s",
-        fsErr instanceof Error ? fsErr.message : String(fsErr)
+        fsErr instanceof Error ? fsErr.message : String(fsErr),
       );
     }
 
@@ -144,7 +143,7 @@ export function getProjectId(repoRoot?: string): string {
     debugLog(
       "provenance",
       "Failed to get git remote URL: %s",
-      e instanceof Error ? e.message : String(e)
+      e instanceof Error ? e.message : String(e),
     );
     // no git remote — fall through to path-based ID
   }
@@ -181,11 +180,14 @@ export function buildProvenanceNote(note: ProvenanceNote): string {
   if (note.project_id) parts.push(`Project: ${note.project_id}`);
   if (note.branch) parts.push(`Branch: ${note.branch}`);
   if (note.commit) parts.push(`Commit: ${note.commit.slice(0, 7)}`);
-  if (note.files.length > 0) parts.push(`Files: ${note.files.slice(0, 3).join(", ")}`);
+  if (note.files.length > 0)
+    parts.push(`Files: ${note.files.slice(0, 3).join(", ")}`);
   parts.push(`Confidence: ${Math.round(note.confidence * 100)}%`);
   parts.push(`Status: ${note.status}`);
   if (note.validation_count > 0) {
-    parts.push(`Validated: ${note.validation_count}× (last: ${note.last_validated ?? "n/a"})`);
+    parts.push(
+      `Validated: ${note.validation_count}× (last: ${note.last_validated ?? "n/a"})`,
+    );
   }
   parts.push(`Created: ${note.created_at}`);
 
