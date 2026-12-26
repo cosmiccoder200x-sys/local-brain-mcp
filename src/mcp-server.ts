@@ -46,6 +46,12 @@ import { debugLog } from "./debug.js";
 import { resolveProjectContext } from "./core/project-context.js";
 import { learnMemory, attestMemory } from "./core/memory-service.js";
 import { safeRelativePath, assertSafeText } from "./security/firewall.js";
+import {
+  saveCheckpoint,
+  resumeCheckpoint,
+  listSessions,
+  type CheckpointInput,
+} from "./sessions/session-service.js";
 
 // ─── Server State ─────────────────────────────────────────────────────────────
 
@@ -343,6 +349,61 @@ export const MCP_TOOLS: Tool[] = [
       },
     },
   },
+  {
+    name: "brain_checkpoint",
+    description:
+      "Save an explicit structured work checkpoint for another coding agent in this branch. Updates require the last revision.",
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      required: ["title", "objective"],
+      properties: {
+        title: { type: "string", maxLength: 160 },
+        objective: { type: "string", maxLength: 1200 },
+        completed: { type: "array", items: { type: "string" } },
+        failed: { type: "array", items: { type: "string" } },
+        blockers: { type: "array", items: { type: "string" } },
+        next: { type: "array", items: { type: "string" } },
+        files: { type: "array", items: { type: "string" } },
+        agent: { type: "string" },
+        session_id: { type: "string" },
+        expected_revision: { type: "integer", minimum: 1 },
+      },
+    },
+  },
+  {
+    name: "brain_resume",
+    description:
+      "Read the latest checkpoint in this branch, including whether Git HEAD has changed since it was saved.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      required: ["session_id"],
+      properties: { session_id: { type: "string" } },
+    },
+  },
+  {
+    name: "brain_sessions",
+    description:
+      "List the latest safe session checkpoints for the current repository branch.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: { type: "object", properties: {} },
+  },
 ];
 
 // ─── MCP Server Instance ───────────────────────────────────────────────────────
@@ -371,6 +432,28 @@ export function createMcpServer(): Server {
       const context = resolveProjectContext();
       db = getProjectDb(context);
       const git = simpleGit(context.root);
+      if (name === "brain_checkpoint") {
+        const payload = args as unknown as CheckpointInput;
+        const result = saveCheckpoint(db, context, {
+          ...payload,
+          agent: payload?.agent ?? detectAgent(),
+        });
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      }
+      if (name === "brain_resume") {
+        const result = resumeCheckpoint(
+          db,
+          context,
+          String(args?.session_id ?? ""),
+        );
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      }
+      if (name === "brain_sessions")
+        return {
+          content: [
+            { type: "text", text: JSON.stringify(listSessions(db, context)) },
+          ],
+        };
 
       // ── brain_recall ──────────────────────────────────────────────────────────
       if (name === "brain_recall") {

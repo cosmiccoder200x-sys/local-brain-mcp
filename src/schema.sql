@@ -112,3 +112,16 @@ CREATE TABLE IF NOT EXISTS memory_security_events (
   event TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- v3: versioned session checkpoints and reversible soft-deprecation journal.
+CREATE TABLE IF NOT EXISTS brain_sessions (
+  id TEXT NOT NULL, revision INTEGER NOT NULL, branch TEXT NOT NULL, commit_hash TEXT,
+  agent TEXT NOT NULL, title TEXT NOT NULL, payload TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(id, revision)
+);
+CREATE INDEX IF NOT EXISTS idx_brain_sessions_branch ON brain_sessions(branch,id,revision);
+CREATE TABLE IF NOT EXISTS brain_undo (
+  id INTEGER PRIMARY KEY, memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+  previous_status TEXT NOT NULL, applied_at TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0
+);
+-- The FTS5 index and synchronization triggers are created by src/retrieval/fts-index.ts.

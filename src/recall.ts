@@ -33,6 +33,9 @@ import {
   CONTRADICTION_PENALTY,
 } from "./config.js";
 import { debugLog } from "./debug.js";
+import { lexicalRanks } from "./retrieval/fts-index.js";
+import { fuseRanks } from "./retrieval/rank-fusion.js";
+import { boundedText, recallHeader } from "./retrieval/token-budget.js";
 
 // Re-export for backward compatibility with tests
 export { MAX_RESPONSE_TOKENS } from "./config.js";
@@ -48,6 +51,7 @@ export interface RecallOptions {
   min_confidence?: number;
   agent_filter?: string; // optional: restrict to specific agent (NOT default)
   project_id?: string; // optional: restrict to specific project
+  mode?: "hybrid" | "vector";
 }
 
 export interface RecallResult {
@@ -73,6 +77,13 @@ export interface FormattedMemory {
   status: string;
   similarity: number;
   rank_score: number;
+  explanation?: {
+    vector_rank: number;
+    lexical_rank: number | null;
+    scope_score: number;
+    freshness: number;
+    raw_rank_score: number;
+  };
   superseded_by: number | null;
   validation_count: number; // how many agents validated this
   contradiction_flag: number; // 1 = contradicts another active memory
@@ -84,6 +95,7 @@ export interface ScoredMemory extends Memory {
   scopeScore: number;
   recencyScore: number;
   rankScore: number;
+  explanation?: FormattedMemory["explanation"];
 }
 
 // ─── Deterministic Multi-Factor Ranking ────────────────────────────────────────
@@ -262,7 +274,7 @@ function vectorSearch(
   const scored: ScoredMemory[] = [];
 
   for (const row of rows) {
-    let similarity = 0.5; // fallback neutral score
+    let similarity = 0; // no embedding is not positive evidence
 
     if (row.embedding && row.embedding.length > 0) {
       const buf = row.embedding;
@@ -280,52 +292,9 @@ function vectorSearch(
   }
 
   // Sort by composite rank score descending
-  scored.sort((a, b) => b.rankScore - a.rankScore);
+  scored.sort((a, b) => b.rankScore - a.rankScore || a.id - b.id);
 
   return scored;
-}
-
-// ─── Keyword Search Fallback ──────────────────────────────────────────────────
-
-function keywordSearch(
-  db: Database.Database,
-  query: string,
-  scopeFilter: { sql: string; params: string[] },
-  categoryFilter: { sql: string; params: string[] },
-  statusFilter: string,
-  targetFile?: string,
-  targetPackageScope?: string | null,
-): ScoredMemory[] {
-  const words = query
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length > 2);
-  const pattern = `%${words.slice(0, 3).join("%")}%`;
-
-  const sql = `
-    SELECT *
-    FROM memories
-    WHERE ${statusFilter} ${branchFilter(db)} ${safeReadFilter(db)}
-      AND (content LIKE ? OR summary LIKE ?)
-      ${scopeFilter.sql}
-      ${categoryFilter.sql}
-    ORDER BY created_at DESC
-    LIMIT 20
-  `;
-
-  const rows = db
-    .prepare(sql)
-    .all(
-      pattern,
-      pattern,
-      ...scopeFilter.params,
-      ...categoryFilter.params,
-    ) as Memory[];
-
-  return rows
-    .map((r) => computeRankScore(r, 0.6, targetFile, targetPackageScope))
-    .sort((a, b) => b.rankScore - a.rankScore);
 }
 
 // ─── Formatter ────────────────────────────────────────────────────────────────
@@ -380,6 +349,7 @@ function formatMemory(mem: ScoredMemory): {
       status: mem.status,
       similarity: Math.round(mem.similarity * 100) / 100,
       rank_score: mem.rankScore,
+      explanation: mem.explanation,
       superseded_by: mem.superseded_by,
       validation_count: mem.validation_count ?? 0,
       contradiction_flag: mem.contradiction_flag ?? 0,
@@ -404,6 +374,7 @@ export async function recallMemories(
     min_confidence = 0.0,
     agent_filter,
     project_id,
+    mode = "hybrid",
   } = options;
 
   const sanitizedPath = sanitizeFilePath(file_path);
@@ -449,31 +420,30 @@ export async function recallMemories(
     );
   }
 
-  // Fallback to keyword search if vector search found nothing
-  if (candidates.length === 0) {
-    candidates = keywordSearch(
-      db,
-      query,
-      scopeFilter,
-      categoryFilter,
-      statusFilter,
-      file_path,
-      packageScope,
-    );
-
-    if (min_confidence > 0) {
-      candidates = candidates.filter(
-        (c) => (c.confidence ?? 1.0) >= min_confidence,
-      );
-    }
-    if (agent_filter) {
-      candidates = candidates.filter((c) => c.agent === agent_filter);
-    }
-    if (project_id) {
-      candidates = candidates.filter(
-        (c) => !c.project_id || c.project_id === project_id,
-      );
-    }
+  if (mode === "hybrid" && query.trim()) {
+    const ranks = lexicalRanks(db, query, new Set(candidates.map((c) => c.id)));
+    candidates = candidates
+      .map((c, i) => {
+        const lexical = ranks.get(c.id);
+        const explanation = {
+          vector_rank: i + 1,
+          lexical_rank: lexical ?? null,
+          scope_score: c.scopeScore,
+          freshness: c.recencyScore,
+          raw_rank_score: c.rankScore,
+        };
+        const status =
+          STATUS_MULTIPLIERS[c.status as keyof typeof STATUS_MULTIPLIERS] ?? 1;
+        // Lexical signal must not revive stale or contradictory records.
+        const rankScore =
+          fuseRanks(c.rankScore, i + 1, lexical) *
+          (status === 1 ? 1 : Math.sqrt(status));
+        return { ...c, rankScore, explanation };
+      })
+      .filter((c) => c.similarity >= 0.1 || c.explanation.lexical_rank !== null)
+      .sort((a, b) => b.rankScore - a.rankScore || a.id - b.id);
+  } else {
+    candidates = candidates.filter((c) => c.similarity >= 0.1);
   }
 
   const memories: FormattedMemory[] = [];
@@ -488,7 +458,10 @@ export async function recallMemories(
     const { formatted, line } = formatMemory(mem);
     const cost = estimateTokens(line);
 
-    if (totalTokens + cost > MAX_RESPONSE_TOKENS) {
+    if (
+      totalTokens + cost + estimateTokens(recallHeader(query)) + 20 >
+      MAX_RESPONSE_TOKENS
+    ) {
       truncated = true;
       break;
     }
@@ -506,7 +479,14 @@ export async function recallMemories(
 
   return {
     memories,
-    total_tokens: totalTokens,
+    total_tokens: memories.length
+      ? Math.min(
+          MAX_RESPONSE_TOKENS,
+          totalTokens +
+            estimateTokens(recallHeader(query)) +
+            (truncated ? 20 : 0),
+        )
+      : 0,
     truncated,
     query,
     agent_breakdown,
@@ -521,7 +501,10 @@ export function formatRecallMarkdown(
   query: string,
 ): string {
   if (result.memories.length === 0) {
-    return `No memories found for: "${query}"`;
+    return boundedText(
+      `No memories found for: "${query}"`,
+      MAX_RESPONSE_TOKENS,
+    );
   }
 
   const lines = result.memories.map((m) => {
@@ -542,12 +525,15 @@ export function formatRecallMarkdown(
     return `• [${primaryFile}${commitTag}] (${m.category}${statusTag}${supersededTag}${agentTag}${validatedTag}${contradictionTag}${confTag}): ${m.summary.slice(0, 200)}`;
   });
 
-  const header = `## Brain Recall: "${query}"`;
+  const header = recallHeader(query);
   const footer = result.truncated
     ? `\n_Results truncated to stay within ${MAX_RESPONSE_TOKENS} token budget._`
     : "";
 
-  return [header, ...lines, footer].filter(Boolean).join("\n");
+  return boundedText(
+    [header, ...lines, footer].filter(Boolean).join("\n"),
+    MAX_RESPONSE_TOKENS,
+  );
 }
 
 // ─── File Trace ───────────────────────────────────────────────────────────────

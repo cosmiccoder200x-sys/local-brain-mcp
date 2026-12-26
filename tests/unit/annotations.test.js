@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import { MCP_TOOLS } from '../../dist/mcp-server.js';
 
 describe('MCP Tool Annotations', () => {
-  it('should register all required MCP tools (7 tools in v1.3.1)', () => {
+  it('should register all required MCP tools (10 tools in session 2)', () => {
     const toolNames = MCP_TOOLS.map(t => t.name).sort();
     assert.deepEqual(toolNames, [
+      'brain_checkpoint',
       'brain_forget',
       'brain_learn',
       'brain_prune',
       'brain_recall',
+      'brain_resume',
+      'brain_sessions',
       'brain_status',
       'brain_trace',
       'brain_validate',

@@ -84,6 +84,9 @@ test('registers all MCP tools with complete boolean annotations', async () => {
     'brain_trace',
     'brain_forget',
     'brain_prune',
+    'brain_checkpoint',
+    'brain_resume',
+    'brain_sessions',
   ]);
 
   const expectedAnnotations = {
@@ -94,6 +97,9 @@ test('registers all MCP tools with complete boolean annotations', async () => {
     brain_trace:    { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     brain_forget:   { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     brain_prune:    { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    brain_checkpoint:{ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    brain_resume: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    brain_sessions: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   };
 
   for (const tool of result.tools) {
@@ -249,4 +255,19 @@ test('brain_prune cleans up stale memories safely', async () => {
   });
   assert.equal(prune.isError, undefined);
   assert.match(textOf(prune), /Brain pruned/);
+});
+
+test('MCP checkpoint can be resumed by a different agent and updated by revision', async () => {
+  const args = {title:'Repair cache',objective:'Fix stale cache entries',next:['Write regression test'],agent:'cursor'};
+  const saved = await request('tools/call',{name:'brain_checkpoint',arguments:args});
+  assert.ok(!saved.isError,textOf(saved));
+  const checkpoint = JSON.parse(textOf(saved));
+  const resumed = await request('tools/call',{name:'brain_resume',arguments:{session_id:checkpoint.id}});
+  assert.ok(!resumed.isError,textOf(resumed));
+  assert.equal(JSON.parse(textOf(resumed)).next[0],'Write regression test');
+  const updated = await request('tools/call',{name:'brain_checkpoint',arguments:{...args,agent:'claude-code',session_id:checkpoint.id,expected_revision:1}});
+  assert.ok(!updated.isError,textOf(updated));
+  assert.equal(JSON.parse(textOf(updated)).revision,2);
+  const rejected = await request('tools/call',{name:'brain_checkpoint',arguments:{...args,session_id:checkpoint.id,expected_revision:1}});
+  assert.ok(rejected.isError);
 });

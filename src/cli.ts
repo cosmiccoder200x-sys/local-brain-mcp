@@ -63,6 +63,7 @@ import {
 import { ENGINES_NODE, VERSION } from "./version.js";
 import { debugLog } from "./debug.js";
 import { resolveProjectContext } from "./core/project-context.js";
+import { registerSession2Commands } from "./core/session2-cli.js";
 import { configureEditor } from "./core/setup.js";
 import { learnMemory, attestMemory } from "./core/memory-service.js";
 import { safeRelativePath, assertSafeText } from "./security/firewall.js";
@@ -791,6 +792,8 @@ program
     },
   );
 
+registerSession2Commands(program);
+
 // Custom help formatting
 program.configureHelp({
   formatHelp: (_cmd, _helper) => {
@@ -816,6 +819,16 @@ program.configureHelp({
       ["status [options]", "Show memory status and agent breakdown"],
       ["prune [options]", "Remove stale or deprecated memories"],
       ["doctor", "Run system diagnostics and verify MCP editor configurations"],
+      ["checkpoint <file>", "Save structured JSON session state"],
+      ["resume <id>", "Resume a session checkpoint"],
+      ["sessions", "List branch-local sessions"],
+      ["export <file>", "Export sanitized active memories"],
+      ["import <file>", "Import portable memory"],
+      ["backup <file>", "Create a private SQLite backup"],
+      ["restore <source> <destination>", "Restore to a new database"],
+      ["audit", "Check database integrity"],
+      ["explain <query>", "Explain hybrid search"],
+      ["undo <id>", "Reverse supported soft deprecation"],
     ];
 
     const options = [
@@ -855,4 +868,7 @@ ${optLines}
   },
 });
 
-program.parse();
+program.parseAsync().catch((err: unknown) => {
+  console.error(err instanceof Error ? err.message : "Command failed");
+  process.exitCode = 1;
+});
