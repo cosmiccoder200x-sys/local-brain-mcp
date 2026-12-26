@@ -1,288 +1,119 @@
-/**
- * app.js — Local Brain MCP Official Website Interactions
- * Lightweight, zero-dependency client logic.
- */
+"use strict";
 
-document.addEventListener('DOMContentLoaded', () => {
-  initNeuralCanvas();
-  initCodeTabs();
-  initCopyButtons();
-  initMobileNav();
-});
+const memories = [
+  { id: "retry", title: "Transaction retry strategy", summary: "Retry transient failures with exponential backoff.", tags: "database · transactions", agent: "Claude Code", branch: "main", category: "Fix", content: "Use bounded exponential backoff for transient transaction failures, and never retry a non-idempotent operation blindly." },
+  { id: "isolate", title: "Isolate tests with transactions", summary: "Rollback each integration test to keep fixtures isolated.", tags: "testing · database", agent: "Cursor", branch: "main", category: "Convention", content: "Wrap each database integration test in a transaction. Roll back the transaction after the test to keep fixtures independent." },
+  { id: "validation", title: "Validate API input at the boundary", summary: "Reject invalid payloads before business logic.", tags: "api · validation", agent: "Copilot", branch: "main", category: "Architecture", content: "Validate user-controlled input at the API boundary and keep errors free of sensitive values." },
+  { id: "cache", title: "Invalidate cache on model updates", summary: "Refresh derived values after successful writes.", tags: "cache · performance", agent: "Claude Code", branch: "main", category: "Convention", content: "Invalidate the affected cache entries only after a successful write. Recompute derived values on the next read." },
+];
 
-// ─── Neural Synapse Canvas Background ─────────────────────────────────────────
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
 
-function initNeuralCanvas() {
-  const canvas = document.getElementById('neural-canvas');
-  if (!canvas) return;
+function initStudio() {
+  const input = document.getElementById("memory-search");
+  const list = document.getElementById("memory-results");
+  const resultCount = document.getElementById("result-count");
+  const detail = document.getElementById("memory-detail");
+  let selected = "retry";
 
-  // Check prefers-reduced-motion
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    return;
-  }
-
-  const ctx = canvas.getContext('2d');
-  let width, height;
-  let particles = [];
-  let animationId = null;
-  let isVisible = true;
-
-  function resize() {
-    width = canvas.width = window.innerWidth;
-    height = canvas.height = window.innerHeight;
-  }
-
-  window.addEventListener('resize', resize);
-  resize();
-
-  const particleCount = Math.min(Math.floor(window.innerWidth / 22), 45);
-
-  class Particle {
-    constructor() {
-      this.x = Math.random() * width;
-      this.y = Math.random() * height;
-      this.vx = (Math.random() - 0.5) * 0.45;
-      this.vy = (Math.random() - 0.5) * 0.45;
-      this.radius = Math.random() * 1.5 + 1;
-      this.color = Math.random() > 0.5 ? 'rgba(168, 85, 247, ' : 'rgba(6, 182, 212, ';
-      this.alpha = Math.random() * 0.4 + 0.15;
-    }
-
-    update() {
-      this.x += this.vx;
-      this.y += this.vy;
-
-      if (this.x < 0) this.x = width;
-      if (this.x > width) this.x = 0;
-      if (this.y < 0) this.y = height;
-      if (this.y > height) this.y = 0;
-    }
-
-    draw() {
-      ctx.beginPath();
-      ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
-      ctx.fillStyle = this.color + this.alpha + ')';
-      ctx.fill();
-    }
-  }
-
-  for (let i = 0; i < particleCount; i++) {
-    particles.push(new Particle());
-  }
-
-  function animate() {
-    if (!isVisible) {
-      animationId = requestAnimationFrame(animate);
+  function renderDetail(memory) {
+    if (!memory) {
+      detail.replaceChildren(element("h3", "No memory selected"), element("p", "Try another search, or clear the query to browse all sample memories."));
       return;
     }
-    ctx.clearRect(0, 0, width, height);
-
-    // Draw connections
-    for (let i = 0; i < particles.length; i++) {
-      for (let j = i + 1; j < particles.length; j++) {
-        const dx = particles[i].x - particles[j].x;
-        const dy = particles[i].y - particles[j].y;
-        const dist = Math.sqrt(dx * dx + dy * dy);
-
-        if (dist < 130) {
-          const alpha = (1 - dist / 130) * 0.15;
-          ctx.beginPath();
-          ctx.moveTo(particles[i].x, particles[i].y);
-          ctx.lineTo(particles[j].x, particles[j].y);
-          ctx.strokeStyle = `rgba(59, 130, 246, ${alpha})`;
-          ctx.lineWidth = 0.8;
-          ctx.stroke();
-        }
-      }
+    const dl = element("dl");
+    for (const [label, value] of [["Provenance", memory.agent], ["Branch", memory.branch], ["Category", memory.category]]) {
+      const row = element("div");
+      const dd = element("dd");
+      if (label === "Branch") dd.append(element("code", value)); else dd.textContent = value;
+      row.append(element("dt", label), dd);
+      dl.append(row);
     }
-
-    // Update & draw particles
-    particles.forEach(p => {
-      p.update();
-      p.draw();
-    });
-
-    animationId = requestAnimationFrame(animate);
+    detail.replaceChildren(element("h3", memory.title), dl, element("p", memory.content));
   }
 
-  animate();
-
-  // Visibility change pause/resume
-  document.addEventListener('visibilitychange', () => {
-    isVisible = !document.hidden;
-  });
-
-  // Cleanup
-  const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-  reducedMotionQuery.addEventListener('change', (e) => {
-    if (e.matches) {
-      if (animationId) cancelAnimationFrame(animationId);
-      window.removeEventListener('resize', resize);
+  function render(focusId) {
+    const terms = input.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const matches = memories.filter(memory => {
+      const source = [memory.title, memory.summary, memory.tags, memory.content, memory.agent, memory.branch, memory.category].join(" ").toLowerCase();
+      return terms.every(term => source.includes(term));
+    });
+    if (!matches.some(memory => memory.id === selected)) selected = matches[0]?.id ?? null;
+    resultCount.textContent = matches.length + (matches.length === 1 ? " memory" : " memories");
+    list.replaceChildren();
+    if (!matches.length) list.append(element("p", "No sample memories match this search.", "empty-state"));
+    for (const memory of matches) {
+      const isSelected = memory.id === selected;
+      const button = element("button", undefined, "memory-row" + (isSelected ? " selected" : ""));
+      button.type = "button";
+      button.dataset.memory = memory.id;
+      button.setAttribute("aria-pressed", String(isSelected));
+      button.append(element("strong", memory.title), element("span", memory.summary), element("small", memory.tags));
+      button.addEventListener("click", () => { selected = memory.id; render(memory.id); });
+      list.append(button);
+      if (focusId === memory.id) button.focus();
     }
+    renderDetail(matches.find(memory => memory.id === selected));
+  }
+
+  input.addEventListener("input", () => render());
+  document.getElementById("clear-search").addEventListener("click", () => { input.value = ""; render(); input.focus(); });
+  const panelButtons = [...document.querySelectorAll("[data-panel]")];
+  panelButtons.forEach(button => button.addEventListener("click", () => {
+    panelButtons.forEach(item => {
+      const active = item === button;
+      item.setAttribute("aria-pressed", String(active));
+      document.getElementById(item.dataset.panel + "-panel").hidden = !active;
+    });
+  }));
+  document.getElementById("resume-demo").addEventListener("click", event => {
+    document.getElementById("resume-state").hidden = false;
+    event.currentTarget.textContent = "Resume again →";
   });
+  render();
 }
 
-// ─── Code Tab Switcher ────────────────────────────────────────────
-
-function initCodeTabs() {
-  const tabBtns = document.querySelectorAll('.code-tab-btn');
-  const panels = document.querySelectorAll('.code-panel');
-
-  tabBtns.forEach(btn => {
-    btn.addEventListener('click', () => {
-      const targetId = btn.getAttribute('data-tab');
-
-      tabBtns.forEach(b => {
-        b.classList.remove('active');
-        b.setAttribute('aria-selected', 'false');
-      });
-      panels.forEach(p => p.classList.remove('active'));
-
-      btn.classList.add('active');
-      btn.setAttribute('aria-selected', 'true');
-      const targetPanel = document.getElementById(targetId);
-      if (targetPanel) {
-        targetPanel.classList.add('active');
-      }
-    });
-
-    // Keyboard navigation for tabs
-    btn.addEventListener('keydown', (e) => {
-      const btnsArray = Array.from(tabBtns);
-      const idx = btnsArray.indexOf(btn);
-      let newIdx;
-
-      if (e.key === 'ArrowRight') {
-        newIdx = (idx + 1) % btnsArray.length;
-      } else if (e.key === 'ArrowLeft') {
-        newIdx = (idx - 1 + btnsArray.length) % btnsArray.length;
-      } else if (e.key === 'Home') {
-        newIdx = 0;
-      } else if (e.key === 'End') {
-        newIdx = btnsArray.length - 1;
-      } else {
-        return;
-      }
-
-      e.preventDefault();
-      btnsArray[newIdx].focus();
-      btnsArray[newIdx].click();
-    });
+function initNavigation() {
+  const button = document.getElementById("menu-toggle");
+  const nav = document.getElementById("site-nav");
+  function close() { nav.classList.remove("open"); button.setAttribute("aria-expanded", "false"); button.setAttribute("aria-label", "Open navigation"); }
+  button.addEventListener("click", () => {
+    if (button.getAttribute("aria-expanded") === "true") close();
+    else { nav.classList.add("open"); button.setAttribute("aria-expanded", "true"); button.setAttribute("aria-label", "Close navigation"); }
   });
+  nav.addEventListener("click", event => { if (event.target.closest("a")) close(); });
+  document.addEventListener("keydown", event => { if (event.key === "Escape" && nav.classList.contains("open")) { close(); button.focus(); } });
+  const desktop = window.matchMedia("(min-width: 851px)");
+  desktop.addEventListener("change", event => { if (event.matches) close(); });
 }
 
-// ─── Functional Copy to Clipboard ─────────────────────────────────
-
-function initCopyButtons() {
-  const copyButtons = document.querySelectorAll('[data-copy-target], .btn-copy-tab');
-
-  copyButtons.forEach(btn => {
-    let activeTimeout = null;
-
-    btn.addEventListener('click', async () => {
-      let textToCopy = '';
-
-      const targetSelector = btn.getAttribute('data-copy-target');
-      if (targetSelector) {
-        const el = document.querySelector(targetSelector);
-        textToCopy = el ? el.innerText.trim() : '';
-      } else {
-        // Fallback: copy active code panel
-        const activePanel = document.querySelector('.code-panel.active pre, .code-panel.active code');
-        if (activePanel) {
-          textToCopy = activePanel.innerText.trim();
-        }
-      }
-
-      if (!textToCopy) return;
-
+function initCopy() {
+  document.querySelectorAll("[data-copy]").forEach(button => {
+    button.addEventListener("click", async () => {
+      const value = document.getElementById(button.dataset.copy).textContent.trim();
       try {
-        await navigator.clipboard.writeText(textToCopy);
-        showCopySuccess(btn, activeTimeout);
-      } catch (err) {
-        showCopyFailure(btn, activeTimeout);
+        if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+        await navigator.clipboard.writeText(value);
+        button.textContent = "Copied";
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(document.getElementById(button.dataset.copy));
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        button.textContent = "Select & copy";
       }
-    });
-
-    // Keyboard support
-    btn.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        btn.click();
-      }
-    });
-  });
-}
-
-function showCopySuccess(btn, existingTimeout) {
-  if (existingTimeout) clearTimeout(existingTimeout);
-  const originalText = btn.innerHTML;
-  btn.classList.add('copy-success');
-  btn.innerHTML = '<span class="copy-feedback">✓ Copied</span>';
-  btn._copyTimeout = setTimeout(() => {
-    btn.classList.remove('copy-success');
-    btn.innerHTML = originalText;
-  }, 2000);
-}
-
-function showCopyFailure(btn, existingTimeout) {
-  if (existingTimeout) clearTimeout(existingTimeout);
-  const originalText = btn.innerHTML;
-  btn.classList.add('copy-failure');
-  btn.innerHTML = '<span class="copy-feedback">✕ Failed</span>';
-  btn._copyTimeout = setTimeout(() => {
-    btn.classList.remove('copy-failure');
-    btn.innerHTML = originalText;
-  }, 2000);
-}
-
-// ─── Mobile Navigation Toggle ─────────────────────────────────────
-
-function initMobileNav() {
-  const toggleBtn = document.querySelector('.mobile-toggle');
-  const mobileNav = document.querySelector('.mobile-nav');
-
-  if (!toggleBtn || !mobileNav) return;
-
-  toggleBtn.addEventListener('click', () => {
-    const isOpen = mobileNav.classList.toggle('open');
-    toggleBtn.setAttribute('aria-expanded', String(isOpen));
-  });
-
-  // Close on nav link click
-  mobileNav.querySelectorAll('.nav-link').forEach(link => {
-    link.addEventListener('click', () => {
-      mobileNav.classList.remove('open');
-      toggleBtn.setAttribute('aria-expanded', 'false');
+      clearTimeout(button._resetTimer);
+      button._resetTimer = setTimeout(() => { button.textContent = "Copy"; }, 2500);
     });
   });
-
-  // Close on outside click
-  document.addEventListener('click', (e) => {
-    if (!mobileNav.contains(e.target) && !toggleBtn.contains(e.target)) {
-      mobileNav.classList.remove('open');
-      toggleBtn.setAttribute('aria-expanded', 'false');
-    }
-  });
-
-  // Close on Escape
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && mobileNav.classList.contains('open')) {
-      mobileNav.classList.remove('open');
-      toggleBtn.setAttribute('aria-expanded', 'false');
-      toggleBtn.focus();
-    }
-  });
-
-  // Focus management: focus first link when opened
-  toggleBtn.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      toggleBtn.click();
-      const firstLink = mobileNav.querySelector('.nav-link');
-      if (firstLink) {
-        setTimeout(() => firstLink.focus(), 50);
-      }
-    }
-  });
 }
+
+initStudio();
+initNavigation();
+initCopy();
