@@ -47,6 +47,17 @@ jobs:
       - name: Build package
         run: npm run build
 
+      - name: Verify checked-in distribution matches source
+        if: runner.os == 'Linux' && matrix.node-version == '24.x'
+        shell: bash
+        run: |
+          changes="$(git status --porcelain --untracked-files=all -- dist)"
+          if [ -n "$changes" ]; then
+            printf '%s\n' "$changes"
+            echo "Run npm run build and commit the updated dist files."
+            exit 1
+          fi
+
       - name: Run test suite
         run: npm test
 

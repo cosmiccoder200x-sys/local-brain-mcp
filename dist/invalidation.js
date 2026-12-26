@@ -5,7 +5,7 @@
  * rewritten (>30% line changes) or deleted since the memory was recorded,
  * the memory is automatically marked as STALE so it stops appearing in recalls.
  */
-import { getActiveMemoriesByFile, getFileSnapshot, markMemoryStale, upsertFileSnapshot, } from "./db.js";
+import { branchFilter, getActiveMemoriesByFile, getFileSnapshot, markMemoryStale, upsertFileSnapshot, } from "./db.js";
 import { sanitizeFilePath } from "./scoping.js";
 import { STALE_CHANGE_THRESHOLD } from "./config.js";
 import { debugLog } from "./debug.js";
@@ -85,12 +85,11 @@ export async function runInvalidationPass(db, git) {
     // Collect unique file paths with active memories
     const rows = db
         .prepare(`
-    SELECT DISTINCT file_path, files, commit_hash
+    SELECT id, file_path, files, commit_hash
     FROM memories
-    WHERE status = 'active' AND commit_hash IS NOT NULL
+    WHERE status = 'active' AND commit_hash IS NOT NULL ${branchFilter(db)}
   `)
         .all();
-    const checkedPaths = new Set();
     for (const row of rows) {
         const candidateFiles = [];
         if (row.file_path)
@@ -111,21 +110,15 @@ export async function runInvalidationPass(db, git) {
             }
         }
         for (const filePath of candidateFiles) {
-            if (checkedPaths.has(filePath))
-                continue;
-            checkedPaths.add(filePath);
             result.checkedFiles++;
             if (row.commit_hash === headHash)
                 continue; // memory is current
-            const snapshot = getFileSnapshot(db, filePath);
-            const baseline = snapshot?.line_count ?? 0;
+            const baseline = await getCurrentLineCount(git, filePath, row.commit_hash);
             const stale = await isFileStale(git, filePath, row.commit_hash, headHash, baseline);
             if (stale) {
-                const memories = getActiveMemoriesByFile(db, filePath);
-                for (const mem of memories) {
-                    markMemoryStale(db, mem.id);
-                    result.stalifiedCount++;
-                }
+                markMemoryStale(db, row.id);
+                result.stalifiedCount++;
+                break;
             }
             // Update snapshot with current state
             const lineCount = await getCurrentLineCount(git, filePath, headHash);

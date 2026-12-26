@@ -28,6 +28,9 @@ export const IMPORTANCE_LEVELS = ["low", "medium", "high", "critical"];
  * Never throws — agent identity is always optional.
  */
 export function detectAgent() {
+    // Explicit project-specific editor configuration takes precedence.
+    if (process.env.LOCAL_BRAIN_AGENT)
+        return normalizeAgentId(process.env.LOCAL_BRAIN_AGENT);
     // Claude Code sets CLAUDE_CODE_VERSION or similar
     if (process.env.CLAUDE_CODE_VERSION || process.env.CLAUDE_SESSION_ID) {
         return "claude-code";
@@ -47,10 +50,6 @@ export function detectAgent() {
     // Windsurf
     if (process.env.WINDSURF_SESSION_ID || process.env.CODEIUM_SESSION) {
         return "windsurf";
-    }
-    // Explicit override for all agents
-    if (process.env.LOCAL_BRAIN_AGENT) {
-        return process.env.LOCAL_BRAIN_AGENT;
     }
     return "unknown";
 }
