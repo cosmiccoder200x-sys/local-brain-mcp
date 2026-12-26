@@ -12,10 +12,19 @@
  *  ✅ Fast fallback to structured keyword search if vector matches are sparse
  */
 
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
 import { embed, cosineSimilarity, estimateTokens } from "./embeddings.js";
-import { buildScopeFilter, derivePackageScope, sanitizeFilePath } from "./scoping.js";
-import type { Memory, MemoryCategory } from "./db.js";
+import {
+  buildScopeFilter,
+  derivePackageScope,
+  sanitizeFilePath,
+} from "./scoping.js";
+import {
+  branchFilter,
+  safeReadFilter,
+  type Memory,
+  type MemoryCategory,
+} from "./db.js";
 import {
   MAX_RESPONSE_TOKENS,
   FRESHNESS_HALF_LIFE_DAYS,
@@ -94,7 +103,7 @@ export function calculateFreshness(dateString: string): number {
       "recall",
       "Failed to calculate freshness for date %s: %s",
       dateString,
-      e instanceof Error ? e.message : String(e)
+      e instanceof Error ? e.message : String(e),
     );
     return 0.5;
   }
@@ -109,12 +118,16 @@ export function computeFinalScore(
   category: string,
   createdAt: string,
   importance = 1.0,
-  confidence = 1.0
+  confidence = 1.0,
 ): { finalScore: number } {
   const freshness = calculateFreshness(createdAt);
-  const catMultiplier = category === "architecture" || category === "fix" ? 1.25 : 1.0;
+  const catMultiplier =
+    category === "architecture" || category === "fix" ? 1.25 : 1.0;
   const raw =
-    similarity * 0.45 + freshness * 0.2 + confidence * 0.15 + Math.min(1.0, importance / 1.5) * 0.2;
+    similarity * 0.45 +
+    freshness * 0.2 +
+    confidence * 0.15 +
+    Math.min(1.0, importance / 1.5) * 0.2;
   const finalScore = Math.min(1.0, raw * catMultiplier);
   return { finalScore: Math.round(finalScore * 1000) / 1000 };
 }
@@ -129,7 +142,7 @@ function calculateRecencyScore(dateString: string): number {
 function calculateScopeScore(
   mem: Memory,
   targetFile?: string,
-  targetPackageScope?: string | null
+  targetPackageScope?: string | null,
 ): number {
   if (!targetFile && !targetPackageScope) {
     return 0.5; // Neutral baseline when no scope filter is requested
@@ -150,7 +163,7 @@ function calculateScopeScore(
         "recall",
         "Failed to parse files JSON for memory %d: %s",
         mem.id,
-        e instanceof Error ? e.message : String(e)
+        e instanceof Error ? e.message : String(e),
       );
     }
   }
@@ -188,7 +201,7 @@ function computeRankScore(
   mem: Memory,
   similarity: number,
   targetFile?: string,
-  targetPackageScope?: string | null
+  targetPackageScope?: string | null,
 ): ScoredMemory {
   const scopeScore = calculateScopeScore(mem, targetFile, targetPackageScope);
   const recencyScore = calculateRecencyScore(mem.created_at);
@@ -197,9 +210,11 @@ function computeRankScore(
   const validationScore = Math.min(1.0, (mem.validation_count ?? 0) * 0.25);
   const qualityScore = mem.quality_score ?? 1.0;
 
-  const statusMultiplier = STATUS_MULTIPLIERS[mem.status as keyof typeof STATUS_MULTIPLIERS] ?? 1.0;
+  const statusMultiplier =
+    STATUS_MULTIPLIERS[mem.status as keyof typeof STATUS_MULTIPLIERS] ?? 1.0;
 
-  const contradictionPenalty = mem.contradiction_flag === 1 ? CONTRADICTION_PENALTY : 1.0;
+  const contradictionPenalty =
+    mem.contradiction_flag === 1 ? CONTRADICTION_PENALTY : 1.0;
 
   const rawScore =
     similarity * RANKING_WEIGHTS.similarity +
@@ -230,17 +245,19 @@ function vectorSearch(
   categoryFilter: { sql: string; params: string[] },
   statusFilter: string,
   targetFile?: string,
-  targetPackageScope?: string | null
+  targetPackageScope?: string | null,
 ): ScoredMemory[] {
   const sql = `
     SELECT *
     FROM memories
-    WHERE ${statusFilter}
+    WHERE ${statusFilter} ${branchFilter(db)} ${safeReadFilter(db)}
       ${scopeFilter.sql}
       ${categoryFilter.sql}
   `;
 
-  const rows = db.prepare(sql).all(...scopeFilter.params, ...categoryFilter.params) as Memory[];
+  const rows = db
+    .prepare(sql)
+    .all(...scopeFilter.params, ...categoryFilter.params) as Memory[];
 
   const scored: ScoredMemory[] = [];
 
@@ -252,12 +269,14 @@ function vectorSearch(
       const memVec = new Float32Array(
         buf.buffer,
         buf.byteOffset,
-        buf.byteLength / Float32Array.BYTES_PER_ELEMENT
+        buf.byteLength / Float32Array.BYTES_PER_ELEMENT,
       );
       similarity = cosineSimilarity(queryEmbedding, memVec);
     }
 
-    scored.push(computeRankScore(row, similarity, targetFile, targetPackageScope));
+    scored.push(
+      computeRankScore(row, similarity, targetFile, targetPackageScope),
+    );
   }
 
   // Sort by composite rank score descending
@@ -275,7 +294,7 @@ function keywordSearch(
   categoryFilter: { sql: string; params: string[] },
   statusFilter: string,
   targetFile?: string,
-  targetPackageScope?: string | null
+  targetPackageScope?: string | null,
 ): ScoredMemory[] {
   const words = query
     .toLowerCase()
@@ -287,7 +306,7 @@ function keywordSearch(
   const sql = `
     SELECT *
     FROM memories
-    WHERE ${statusFilter}
+    WHERE ${statusFilter} ${branchFilter(db)} ${safeReadFilter(db)}
       AND (content LIKE ? OR summary LIKE ?)
       ${scopeFilter.sql}
       ${categoryFilter.sql}
@@ -297,7 +316,12 @@ function keywordSearch(
 
   const rows = db
     .prepare(sql)
-    .all(pattern, pattern, ...scopeFilter.params, ...categoryFilter.params) as Memory[];
+    .all(
+      pattern,
+      pattern,
+      ...scopeFilter.params,
+      ...categoryFilter.params,
+    ) as Memory[];
 
   return rows
     .map((r) => computeRankScore(r, 0.6, targetFile, targetPackageScope))
@@ -317,7 +341,7 @@ function formatMemory(mem: ScoredMemory): {
     debugLog(
       "recall",
       "Failed to parse files in formatMemory: %s",
-      e instanceof Error ? e.message : String(e)
+      e instanceof Error ? e.message : String(e),
     );
   }
   if (mem.file_path && !fileList.includes(mem.file_path)) {
@@ -327,12 +351,17 @@ function formatMemory(mem: ScoredMemory): {
   const primaryFile = mem.file_path ?? fileList[0] ?? "general";
   const commitTag = mem.commit_hash ? ` @ ${mem.commit_hash.slice(0, 7)}` : "";
   const confPercent = Math.round((mem.confidence ?? 1.0) * 100);
-  const statusTag = mem.status !== "active" ? ` [${mem.status.toUpperCase()}]` : "";
+  const statusTag =
+    mem.status !== "active" ? ` [${mem.status.toUpperCase()}]` : "";
   const supersededTag = mem.superseded_by ? " [SUPERSEDED]" : "";
-  const agentTag = mem.agent && mem.agent !== "unknown" ? ` [agent: ${mem.agent}]` : "";
+  const agentTag =
+    mem.agent && mem.agent !== "unknown" ? ` [agent: ${mem.agent}]` : "";
   const validatedTag =
-    (mem.validation_count ?? 0) > 0 ? ` [validated: ${mem.validation_count}×]` : "";
-  const contradictionTag = mem.contradiction_flag === 1 ? " [CONTRADICTION DETECTED]" : "";
+    (mem.validation_count ?? 0) > 0
+      ? ` [validated: ${mem.validation_count}×]`
+      : "";
+  const contradictionTag =
+    mem.contradiction_flag === 1 ? " [CONTRADICTION DETECTED]" : "";
 
   const line = `• [${primaryFile}${commitTag}] (${mem.category}${statusTag}${supersededTag}${agentTag}${validatedTag}${contradictionTag} | conf: ${confPercent}%): ${mem.summary.slice(0, 200)}`;
 
@@ -364,7 +393,7 @@ function formatMemory(mem: ScoredMemory): {
 
 export async function recallMemories(
   db: Database.Database,
-  options: RecallOptions
+  options: RecallOptions,
 ): Promise<RecallResult> {
   const {
     query,
@@ -398,12 +427,14 @@ export async function recallMemories(
     categoryFilter,
     statusFilter,
     file_path,
-    packageScope
+    packageScope,
   );
 
   // Filter by min confidence if specified
   if (min_confidence > 0) {
-    candidates = candidates.filter((c) => (c.confidence ?? 1.0) >= min_confidence);
+    candidates = candidates.filter(
+      (c) => (c.confidence ?? 1.0) >= min_confidence,
+    );
   }
 
   // Filter by agent if specified
@@ -413,7 +444,9 @@ export async function recallMemories(
 
   // Filter by project_id if specified
   if (project_id) {
-    candidates = candidates.filter((c) => !c.project_id || c.project_id === project_id);
+    candidates = candidates.filter(
+      (c) => !c.project_id || c.project_id === project_id,
+    );
   }
 
   // Fallback to keyword search if vector search found nothing
@@ -425,17 +458,21 @@ export async function recallMemories(
       categoryFilter,
       statusFilter,
       file_path,
-      packageScope
+      packageScope,
     );
 
     if (min_confidence > 0) {
-      candidates = candidates.filter((c) => (c.confidence ?? 1.0) >= min_confidence);
+      candidates = candidates.filter(
+        (c) => (c.confidence ?? 1.0) >= min_confidence,
+      );
     }
     if (agent_filter) {
       candidates = candidates.filter((c) => c.agent === agent_filter);
     }
     if (project_id) {
-      candidates = candidates.filter((c) => !c.project_id || c.project_id === project_id);
+      candidates = candidates.filter(
+        (c) => !c.project_id || c.project_id === project_id,
+      );
     }
   }
 
@@ -451,7 +488,7 @@ export async function recallMemories(
     const { formatted, line } = formatMemory(mem);
     const cost = estimateTokens(line);
 
-    if (totalTokens + cost > MAX_RESPONSE_TOKENS && memories.length > 0) {
+    if (totalTokens + cost > MAX_RESPONSE_TOKENS) {
       truncated = true;
       break;
     }
@@ -479,7 +516,10 @@ export async function recallMemories(
 
 // ─── Markdown Output ──────────────────────────────────────────────────────────
 
-export function formatRecallMarkdown(result: RecallResult, query: string): string {
+export function formatRecallMarkdown(
+  result: RecallResult,
+  query: string,
+): string {
   if (result.memories.length === 0) {
     return `No memories found for: "${query}"`;
   }
@@ -487,12 +527,17 @@ export function formatRecallMarkdown(result: RecallResult, query: string): strin
   const lines = result.memories.map((m) => {
     const primaryFile = m.file_path ?? "general";
     const commitTag = m.commit_hash ? ` @ ${m.commit_hash.slice(0, 7)}` : "";
-    const statusTag = m.status !== "active" ? ` [${m.status.toUpperCase()}]` : "";
+    const statusTag =
+      m.status !== "active" ? ` [${m.status.toUpperCase()}]` : "";
     const supersededTag = m.superseded_by ? " [SUPERSEDED]" : "";
-    const confTag = m.confidence < 1.0 ? ` | conf: ${Math.round(m.confidence * 100)}%` : "";
-    const agentTag = m.agent && m.agent !== "unknown" ? ` [agent: ${m.agent}]` : "";
-    const validatedTag = m.validation_count > 0 ? ` [validated: ${m.validation_count}×]` : "";
-    const contradictionTag = m.contradiction_flag === 1 ? " ⚠️ [CONTRADICTION DETECTED]" : "";
+    const confTag =
+      m.confidence < 1.0 ? ` | conf: ${Math.round(m.confidence * 100)}%` : "";
+    const agentTag =
+      m.agent && m.agent !== "unknown" ? ` [agent: ${m.agent}]` : "";
+    const validatedTag =
+      m.validation_count > 0 ? ` [validated: ${m.validation_count}×]` : "";
+    const contradictionTag =
+      m.contradiction_flag === 1 ? " ⚠️ [CONTRADICTION DETECTED]" : "";
 
     return `• [${primaryFile}${commitTag}] (${m.category}${statusTag}${supersededTag}${agentTag}${validatedTag}${contradictionTag}${confTag}): ${m.summary.slice(0, 200)}`;
   });
@@ -515,12 +560,12 @@ export function traceFile(db: Database.Database, filePath: string): Memory[] {
     .prepare(
       `
     SELECT * FROM memories
-    WHERE file_path = ? OR files LIKE ?
+    WHERE (file_path = ? OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(files) THEN files ELSE '[]' END) WHERE value = ?)) ${branchFilter(db)} ${safeReadFilter(db)}
     ORDER BY
       CASE status WHEN 'active' THEN 0 WHEN 'stale' THEN 1 ELSE 2 END,
       created_at DESC
     LIMIT 30
-  `
+  `,
     )
-    .all(filePath, `%"${filePath}"%`) as Memory[];
+    .all(sanitized, sanitized) as Memory[];
 }

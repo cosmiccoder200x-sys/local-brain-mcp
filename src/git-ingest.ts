@@ -11,11 +11,12 @@
  *  ✅ DEDUPLICATES: detects duplicate knowledge and merges provenance cleanly
  */
 
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
 import { simpleGit, type DefaultLogFields, type SimpleGit } from "simple-git";
 import { embed } from "./embeddings.js";
 import {
   insertMemory,
+  recordRejectedMemory,
   findDuplicateMemory,
   mergeMemory,
   isCommitIngested,
@@ -26,6 +27,9 @@ import {
 import { derivePackageScope } from "./scoping.js";
 import { evaluateMemoryQuality } from "./quality.js";
 import { debugLog } from "./debug.js";
+import { assertSafeMemory, assertSafeText } from "./security/firewall.js";
+import { resolveProjectContext } from "./core/project-context.js";
+import { getProjectId } from "./provenance.js";
 
 // ─── Filter Patterns ──────────────────────────────────────────────────────────
 
@@ -90,7 +94,7 @@ export function inferImportance(message: string): number {
 
 function inferConfidenceAndImportance(
   message: string,
-  category: MemoryCategory
+  category: MemoryCategory,
 ): {
   confidence: number;
   importance: number;
@@ -130,10 +134,14 @@ export interface CommitData {
 export function buildCommitSummary(commit: CommitData): string {
   const files = commit.files ? commit.files.slice(0, 5).join(", ") : "";
   const extraFiles =
-    commit.files && commit.files.length > 5 ? ` (+${commit.files.length - 5} more)` : "";
+    commit.files && commit.files.length > 5
+      ? ` (+${commit.files.length - 5} more)`
+      : "";
 
   const diffSnippet = commit.diff ? commit.diff.slice(0, 500).trim() : "";
-  const isBreaking = /BREAKING CHANGE|!:/i.test(commit.message) ? "[BREAKING CHANGE] " : "";
+  const isBreaking = /BREAKING CHANGE|!:/i.test(commit.message)
+    ? "[BREAKING CHANGE] "
+    : "";
 
   return [
     `Commit: ${isBreaking}${commit.message.trim()}`,
@@ -178,19 +186,38 @@ export interface IngestResult {
 
 export async function ingestGitHistory(
   db: Database.Database,
-  options: IngestOptions
+  options: IngestOptions,
 ): Promise<IngestResult> {
-  const { repoPath, maxCommits = 500, since = "12 months ago", verbose = false, project } = options;
+  const {
+    repoPath,
+    maxCommits = 500,
+    since = "12 months ago",
+    verbose = false,
+    project,
+  } = options;
 
-  const git: SimpleGit = simpleGit(repoPath);
-  const result: IngestResult = { scanned: 0, ingested: 0, skipped: 0, merged: 0, errors: 0 };
+  const context = resolveProjectContext(repoPath);
+  const git: SimpleGit = simpleGit(context.root);
+  const result: IngestResult = {
+    scanned: 0,
+    ingested: 0,
+    skipped: 0,
+    merged: 0,
+    errors: 0,
+  };
 
   let currentRef: string;
   try {
-    currentRef = (await git.revparse(["--abbrev-ref", "HEAD"])).trim();
+    currentRef = context.branch;
+    if (!context.commit) return result;
   } catch (e) {
-    if (verbose) console.error("[ingest] Not a git repository or no commits found.");
-    debugLog("ingest", "Failed to get current ref: %s", e instanceof Error ? e.message : String(e));
+    if (verbose)
+      console.error("[ingest] Not a git repository or no commits found.");
+    debugLog(
+      "ingest",
+      "Failed to get current ref: %s",
+      e instanceof Error ? e.message : String(e),
+    );
     return result;
   }
 
@@ -203,11 +230,16 @@ export async function ingestGitHistory(
     commits = log.all;
   } catch (err) {
     if (verbose) console.error("[ingest] Failed to read git log:", err);
-    debugLog("ingest", "Git log read failed: %s", err instanceof Error ? err.message : String(err));
+    debugLog(
+      "ingest",
+      "Git log read failed: %s",
+      err instanceof Error ? err.message : String(err),
+    );
     return result;
   }
 
-  if (verbose) console.error(`[ingest] Found ${commits.length} commits to scan.`);
+  if (verbose)
+    console.error(`[ingest] Found ${commits.length} commits to scan.`);
 
   for (const commit of commits) {
     result.scanned++;
@@ -223,7 +255,7 @@ export async function ingestGitHistory(
 
     if (!isHighSignalCommit(message)) {
       result.skipped++;
-      if (verbose) console.error(`[ingest] SKIP  ${hash.slice(0, 7)} — ${message.slice(0, 60)}`);
+      if (verbose) console.error(`[ingest] SKIP  ${hash.slice(0, 7)}`);
       continue;
     }
 
@@ -232,19 +264,42 @@ export async function ingestGitHistory(
 
     if (!quality.isQuality) {
       result.skipped++;
-      if (verbose) console.error(`[ingest] LOW QUALITY ${hash.slice(0, 7)} — ${quality.reason}`);
+      if (verbose)
+        console.error(
+          `[ingest] LOW QUALITY ${hash.slice(0, 7)} — ${quality.reason}`,
+        );
       continue;
     }
 
     try {
-      const diff = await git.diff([`${hash}^`, hash]).catch(() => "");
-      const showOut = await git.show(["--stat", "--format=", hash]).catch(() => "");
-      const changedFiles = showOut
-        .split("\n")
-        .filter((l: string) => l.includes("|"))
-        .map((l: string) => l.split("|")[0]?.trim() ?? "")
-        .filter(Boolean);
-
+      const changedFiles = [
+        ...new Set(
+          (
+            await git.raw([
+              "diff-tree",
+              "--root",
+              "--no-commit-id",
+              "--name-only",
+              "-r",
+              "-z",
+              "-m",
+              hash,
+            ])
+          )
+            .split("\0")
+            .filter(Boolean),
+        ),
+      ];
+      // Do not ingest raw diffs: even truncated snippets can contain credentials.
+      try {
+        assertSafeMemory(context.root, message, changedFiles);
+      } catch (error) {
+        recordRejectedMemory(db, "git-ingest");
+        throw error;
+      }
+      assertSafeText(author);
+      assertSafeText(currentRef);
+      const diff = "";
       const commitData: CommitData = {
         hash,
         message,
@@ -258,23 +313,31 @@ export async function ingestGitHistory(
       const embedding = embed(summary);
       const primaryFile = changedFiles[0] ?? null;
       const packageScope = derivePackageScope(primaryFile);
-      const { confidence, importance } = inferConfidenceAndImportance(message, category);
+      const { confidence, importance } = inferConfidenceAndImportance(
+        message,
+        category,
+      );
 
       // Check for duplicate knowledge in DB
       const dup = findDuplicateMemory(db, embedding, message, primaryFile, 0.9);
-      if (dup) {
-        mergeMemory(db, dup.match.id, {
-          category,
-          content: message,
-          summary: summary.slice(0, 500),
-          file_path: primaryFile,
-          files: JSON.stringify(changedFiles),
-          confidence,
-          importance,
-        });
-        markCommitIngested(db, hash, 1);
+      if (dup && dup.match.branch === currentRef) {
+        db.transaction(() => {
+          mergeMemory(db, dup.match.id, {
+            category,
+            content: message,
+            summary: summary.slice(0, 500),
+            file_path: primaryFile,
+            files: JSON.stringify(changedFiles),
+            confidence,
+            importance,
+          });
+          markCommitIngested(db, hash, 1);
+        }).immediate();
         result.merged++;
-        if (verbose) console.error(`[ingest] MERGE ${hash.slice(0, 7)} -> id ${dup.match.id}`);
+        if (verbose)
+          console.error(
+            `[ingest] MERGE ${hash.slice(0, 7)} -> id ${dup.match.id}`,
+          );
         continue;
       }
 
@@ -288,46 +351,50 @@ export async function ingestGitHistory(
             "ingest",
             "Failed to get line count for %s: %s",
             primaryFile,
-            e instanceof Error ? e.message : String(e)
+            e instanceof Error ? e.message : String(e),
           );
           lineCount = 0;
         }
       }
 
-      insertMemory(
-        db,
-        {
-          category,
-          content: message,
-          summary: summary.slice(0, 500),
-          file_path: primaryFile,
-          files: JSON.stringify(changedFiles),
-          package_scope: packageScope,
-          commit_hash: hash,
-          git_ref: currentRef,
-          author,
-          branch: currentRef,
-          project: project ?? null,
-          confidence,
-          importance,
-          quality_score: quality.score,
-          status: "active",
-          source: "git-ingest",
-          token_count: Math.ceil(summary.length / 4),
-        },
-        embedding
-      );
+      db.transaction(() => {
+        insertMemory(
+          db,
+          {
+            category,
+            content: message,
+            summary: summary.slice(0, 500),
+            file_path: primaryFile,
+            files: JSON.stringify(changedFiles),
+            package_scope: packageScope,
+            commit_hash: hash,
+            git_ref: currentRef,
+            author,
+            branch: currentRef,
+            project: project ?? null,
+            project_id: getProjectId(context.root),
+            confidence,
+            importance,
+            quality_score: quality.score,
+            status: "active",
+            source: "git-ingest",
+            token_count: Math.ceil(summary.length / 4),
+          },
+          embedding,
+        );
 
-      if (primaryFile) {
-        upsertFileSnapshot(db, primaryFile, hash, lineCount);
-      }
+        if (primaryFile) {
+          upsertFileSnapshot(db, primaryFile, hash, lineCount);
+        }
 
-      markCommitIngested(db, hash, 1);
+        markCommitIngested(db, hash, 1);
+      }).immediate();
       result.ingested++;
-      if (verbose) console.error(`[ingest] OK    ${hash.slice(0, 7)} — ${message.slice(0, 60)}`);
-    } catch (err) {
+      if (verbose) console.error(`[ingest] OK    ${hash.slice(0, 7)}`);
+    } catch {
       result.errors++;
-      if (verbose) console.error(`[ingest] ERROR ${hash.slice(0, 7)} —`, err);
+      if (verbose)
+        console.error(`[ingest] REJECTED OR FAILED ${hash.slice(0, 7)}`);
     }
   }
 
@@ -337,7 +404,7 @@ export async function ingestGitHistory(
 export async function ingestSingleCommit(
   db: Database.Database,
   repoPath: string,
-  hash: string
+  hash: string,
 ): Promise<boolean> {
   const git: SimpleGit = simpleGit(repoPath);
 

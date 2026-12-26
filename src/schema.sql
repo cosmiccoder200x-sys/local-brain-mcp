@@ -88,3 +88,27 @@ CREATE TABLE IF NOT EXISTS ingested_commits (
   ingested_at   DATETIME DEFAULT CURRENT_TIMESTAMP,
   memory_count  INTEGER DEFAULT 0
 );
+
+-- v2 foundation: branch-scoped ingestion, database ownership, evidence and metadata-only events.
+CREATE TABLE IF NOT EXISTS brain_owner (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  identity TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS branch_ingested_commits (
+  branch TEXT NOT NULL,
+  commit_hash TEXT NOT NULL,
+  memory_count INTEGER NOT NULL,
+  PRIMARY KEY(branch, commit_hash)
+);
+CREATE TABLE IF NOT EXISTS memory_validations (
+  memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+  agent TEXT NOT NULL,
+  evidence TEXT NOT NULL,
+  PRIMARY KEY(memory_id, agent, evidence)
+);
+CREATE TABLE IF NOT EXISTS memory_security_events (
+  id INTEGER PRIMARY KEY,
+  source TEXT NOT NULL,
+  event TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

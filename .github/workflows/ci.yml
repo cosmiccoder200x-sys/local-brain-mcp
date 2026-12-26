@@ -14,7 +14,14 @@ jobs:
       fail-fast: false
       matrix:
         node-version: [22.x, 24.x]
-        os: [ubuntu-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Node 22's bundled node-gyp does not recognize Visual Studio 18 on windows-latest.
+        exclude:
+          - node-version: 22.x
+            os: windows-latest
+        include:
+          - node-version: 22.x
+            os: windows-2022
 
     steps:
       - name: Checkout repository
@@ -31,6 +38,9 @@ jobs:
 
       - name: Run TypeScript type check
         run: npm run typecheck
+
+      - name: Lint source
+        run: npm run lint
 
       - name: Build package
         run: npm run build
