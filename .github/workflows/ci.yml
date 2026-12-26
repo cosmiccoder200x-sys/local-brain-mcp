@@ -15,6 +15,13 @@ jobs:
       matrix:
         node-version: [22.x, 24.x]
         os: [ubuntu-latest, windows-latest, macos-latest]
+        # Node 22's bundled node-gyp does not recognize Visual Studio 18 on windows-latest.
+        exclude:
+          - node-version: 22.x
+            os: windows-latest
+        include:
+          - node-version: 22.x
+            os: windows-2022
 
     steps:
       - name: Checkout repository
