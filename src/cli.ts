@@ -63,6 +63,7 @@ import {
 import { ENGINES_NODE, VERSION } from "./version.js";
 import { debugLog } from "./debug.js";
 import { resolveProjectContext } from "./core/project-context.js";
+import { registerSession3Commands } from "./core/session3-cli.js";
 import { registerSession2Commands } from "./core/session2-cli.js";
 import { configureEditor } from "./core/setup.js";
 import { learnMemory, attestMemory } from "./core/memory-service.js";
@@ -793,6 +794,7 @@ program
   );
 
 registerSession2Commands(program);
+registerSession3Commands(program);
 
 // Custom help formatting
 program.configureHelp({
@@ -829,6 +831,9 @@ program.configureHelp({
       ["audit", "Check database integrity"],
       ["explain <query>", "Explain hybrid search"],
       ["undo <id>", "Reverse supported soft deprecation"],
+      ["studio", "Start the private localhost dashboard"],
+      ["agent-config <agent>", "Preview or write project MCP setup"],
+      ["agent-check", "Check project MCP configuration"],
     ];
 
     const options = [

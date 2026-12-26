@@ -373,3 +373,47 @@ Existing databases receive a private snapshot before schema migration.
 Run `npm run eval:hybrid` after building to compare vector-only and hybrid
 retrieval on 104 synthetic labelled queries. This is a regression check, not a
 claim of production retrieval accuracy.
+
+### Local Brain Studio (v2 release candidate)
+
+Start the local dashboard in your repository:
+
+```bash
+npm run build
+node dist/cli.js studio --repo .
+# Or, after installing the release candidate:
+local-brain studio --repo .
+```
+
+Open the private URL printed in the terminal. Studio binds only to
+`127.0.0.1` on a free port by default; the random fragment token is required
+for all private API requests. Do not share this URL, expose the port through
+a tunnel, or host it on Vercel. Stop the process with Ctrl+C.
+
+Browse branch-visible memories by category and status, compare hybrid and
+vector retrieval, inspect ranking and provenance, add lessons, deprecate/undo,
+review and create session checkpoints, inspect integrity and export active
+lessons. No external assets, analytics or model API are required.
+
+#### Targeted agent setup
+
+```bash
+local-brain agent-config cursor --repo .
+local-brain agent-config cursor --repo . --write
+local-brain agent-config claude-code --repo .
+local-brain agent-config copilot --repo .
+local-brain agent-check --repo .
+```
+
+Preview is the default. Explicit `--write` merges a repo-specific entry into
+the editor's JSON config while preserving unrelated servers and backing up
+the original. Generated config includes machine-local absolute paths; do not
+commit it. Agent identity is a self-reported hint, not authentication.
+
+For other MCP clients, the existing `local-brain init --no-hook` command
+remains available. Use the stdio server entrypoint and set
+`LOCAL_BRAIN_REPO_ROOT`, `LOCAL_BRAIN_DB_PATH` and `LOCAL_BRAIN_AGENT`.
+Client configuration formats may vary; review the generated config before use.
+
+See [the v2 release checklist](docs/v2-release-checklist.md) for security,
+compatibility and publication gates.

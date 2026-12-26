@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Node ${{ matrix.node-version }} on ${{ matrix.os }}
@@ -56,5 +59,5 @@ jobs:
       - name: Compare hybrid retrieval
         run: npm run eval:hybrid
 
-      - name: Verify package packaging
-        run: npm pack --dry-run
+      - name: Verify packaged CLI
+        run: npm run smoke:package
