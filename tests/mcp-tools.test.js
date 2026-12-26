@@ -30,7 +30,7 @@ before(async () => {
   tempHome = await mkdtemp(path.join(os.tmpdir(), 'local-brain-mcp-test-'));
   child = spawn(process.execPath, [serverPath], {
     cwd: process.cwd(),
-    env: { ...process.env, HOME: tempHome, USERPROFILE: tempHome },
+    env: { ...process.env, HOME: tempHome, USERPROFILE: tempHome, LOCAL_BRAIN_DB_PATH: path.join(tempHome, "brain.db") },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   childExit = new Promise(resolve => child.once('exit', resolve));

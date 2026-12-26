@@ -311,3 +311,12 @@ Please also read our [Code of Conduct](CODE_OF_CONDUCT.md). To report a security
 ## License
 
 MIT © cosmiccoder200x-sys
+
+## v2 foundation preview (development branch)
+
+- CLI commands resolve the actual Git root even when run in a subdirectory. Generated MCP entries pin the repository and database path; re-run `local-brain init` for each project and select the project-specific entry in your editor. Remove the previous generic entry manually if it is no longer needed. Invalid editor configurations and existing commit hooks are preserved.
+- Git worktrees use the same database but recall and lifecycle operations are scoped to the current branch and reachable commits. Detached HEADs use a commit-specific scope. Explicit repository-wide conventions can be stored with `local-brain learn "..." --category convention --repository-wide`; unscoped legacy memories are retained but are not automatically attributed to a branch. Merged Git history can be ingested on the target branch; manual decisions are not automatically promoted.
+- Existing databases are snapshotted before migration. Old non-empty custom databases without repository ownership are intentionally refused instead of being silently attributed to the wrong project. Keep legacy database backups private. No data is automatically migrated from the old home-directory fallback.
+- Git ingestion no longer stores raw patch snippets. CLI and MCP learning use conservative credential and suspicious-instruction checks, validated paths and a repository-local `.brainignore` containing root-relative literal paths/directories (one per line, no globs or negation). Rejected content is not persisted; detection is heuristic, not a guarantee. Older unsafe matches are excluded from retrieval, not erased from disk.
+- Use `local-brain validate ID --agent NAME --evidence "test or source evidence"` to record a confidence-boosting attestation once per independent agent. MCP also accepts `evidence`. Agent identity and evidence are self-reported, not authenticated.
+- Bulk permanent forgetting and pruning all inactive memories require explicit confirmation (`--confirm` for CLI, `confirm: true` for MCP).

@@ -1,16 +1,27 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMcpServer, MCP_TOOLS } from '../../dist/mcp-server.js';
-import { getDb, resolveDbPath } from '../../dist/db.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 describe('MCP Server End-to-End Lifecycle', () => {
   let server;
-  let db;
+  let temp;
+  const previous = process.env.LOCAL_BRAIN_DB_PATH;
 
   before(() => {
-    db = getDb();
+    temp = mkdtempSync(path.join(os.tmpdir(), "brain-integration-"));
+    process.env.LOCAL_BRAIN_DB_PATH = path.join(temp, "brain.db");
     server = createMcpServer();
+  });
+
+  after(async () => {
+    await server.close();
+    if (previous === undefined) delete process.env.LOCAL_BRAIN_DB_PATH;
+    else process.env.LOCAL_BRAIN_DB_PATH = previous;
+    rmSync(temp, { recursive: true, force: true });
   });
 
   it('1. Initializes server and lists all 7 tools with valid schemas', async () => {

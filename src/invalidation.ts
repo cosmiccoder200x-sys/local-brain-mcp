@@ -6,9 +6,10 @@
  * the memory is automatically marked as STALE so it stops appearing in recalls.
  */
 
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
 import type { SimpleGit } from "simple-git";
 import {
+  branchFilter,
   getActiveMemoriesByFile,
   getFileSnapshot,
   markMemoryStale,
@@ -26,7 +27,10 @@ export { STALE_CHANGE_THRESHOLD } from "./config.js";
 /**
  * Count insertions and deletions in a git diff output string.
  */
-export function parseDiffStats(diffOutput: string): { added: number; removed: number } {
+export function parseDiffStats(diffOutput: string): {
+  added: number;
+  removed: number;
+} {
   let added = 0;
   let removed = 0;
   for (const line of diffOutput.split("\n")) {
@@ -45,7 +49,7 @@ export async function isFileStale(
   filePath: string,
   oldHash: string,
   newHash: string,
-  baseline: number
+  baseline: number,
 ): Promise<boolean> {
   const sanitized = sanitizeFilePath(filePath);
   if (!sanitized) return true;
@@ -64,7 +68,7 @@ export async function isFileStale(
       "invalidation",
       "Git diff failed for %s: %s",
       filePath,
-      e instanceof Error ? e.message : String(e)
+      e instanceof Error ? e.message : String(e),
     );
     // If git diff fails (e.g. file deleted or commit gone), treat as stale
     return true;
@@ -76,7 +80,7 @@ export async function isFileStale(
 export async function getCurrentLineCount(
   git: SimpleGit,
   filePath: string,
-  headHash: string
+  headHash: string,
 ): Promise<number> {
   const sanitized = sanitizeFilePath(filePath);
   if (!sanitized) return 0;
@@ -89,7 +93,7 @@ export async function getCurrentLineCount(
       "invalidation",
       "Failed to get line count for %s: %s",
       filePath,
-      e instanceof Error ? e.message : String(e)
+      e instanceof Error ? e.message : String(e),
     );
     return 0; // file deleted or not found
   }
@@ -109,7 +113,7 @@ export interface InvalidationResult {
  */
 export async function runInvalidationPass(
   db: Database.Database,
-  git: SimpleGit
+  git: SimpleGit,
 ): Promise<InvalidationResult> {
   const result: InvalidationResult = {
     checkedFiles: 0,
@@ -124,7 +128,7 @@ export async function runInvalidationPass(
     debugLog(
       "invalidation",
       "Failed to get HEAD hash: %s",
-      e instanceof Error ? e.message : String(e)
+      e instanceof Error ? e.message : String(e),
     );
     // Not a git repo or no commits yet
     return result;
@@ -134,14 +138,17 @@ export async function runInvalidationPass(
   const rows = db
     .prepare(
       `
-    SELECT DISTINCT file_path, files, commit_hash
+    SELECT id, file_path, files, commit_hash
     FROM memories
-    WHERE status = 'active' AND commit_hash IS NOT NULL
-  `
+    WHERE status = 'active' AND commit_hash IS NOT NULL ${branchFilter(db)}
+  `,
     )
-    .all() as Array<{ file_path: string | null; files: string | null; commit_hash: string }>;
-
-  const checkedPaths = new Set<string>();
+    .all() as Array<{
+    id: number;
+    file_path: string | null;
+    files: string | null;
+    commit_hash: string;
+  }>;
 
   for (const row of rows) {
     const candidateFiles: string[] = [];
@@ -160,29 +167,34 @@ export async function runInvalidationPass(
         debugLog(
           "invalidation",
           "Failed to parse files JSON: %s",
-          e instanceof Error ? e.message : String(e)
+          e instanceof Error ? e.message : String(e),
         );
       }
     }
 
     for (const filePath of candidateFiles) {
-      if (checkedPaths.has(filePath)) continue;
-      checkedPaths.add(filePath);
       result.checkedFiles++;
 
       if (row.commit_hash === headHash) continue; // memory is current
 
-      const snapshot = getFileSnapshot(db, filePath);
-      const baseline = snapshot?.line_count ?? 0;
+      const baseline = await getCurrentLineCount(
+        git,
+        filePath,
+        row.commit_hash,
+      );
 
-      const stale = await isFileStale(git, filePath, row.commit_hash, headHash, baseline);
+      const stale = await isFileStale(
+        git,
+        filePath,
+        row.commit_hash,
+        headHash,
+        baseline,
+      );
 
       if (stale) {
-        const memories = getActiveMemoriesByFile(db, filePath);
-        for (const mem of memories) {
-          markMemoryStale(db, mem.id);
-          result.stalifiedCount++;
-        }
+        markMemoryStale(db, row.id);
+        result.stalifiedCount++;
+        break;
       }
 
       // Update snapshot with current state
@@ -201,7 +213,7 @@ export async function runInvalidationPass(
 export async function invalidateFile(
   db: Database.Database,
   git: SimpleGit,
-  filePath: string
+  filePath: string,
 ): Promise<number> {
   const sanitized = sanitizeFilePath(filePath);
   if (!sanitized) return 0;
@@ -213,7 +225,7 @@ export async function invalidateFile(
     debugLog(
       "invalidation",
       "Failed to get HEAD hash in invalidateFile: %s",
-      e instanceof Error ? e.message : String(e)
+      e instanceof Error ? e.message : String(e),
     );
     return 0;
   }
@@ -226,7 +238,7 @@ export async function invalidateFile(
     sanitized,
     snapshot.commit_hash,
     headHash,
-    snapshot.line_count
+    snapshot.line_count,
   );
 
   if (!stale) return 0;
