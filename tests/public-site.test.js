@@ -19,6 +19,10 @@ test('public page links, resource paths and accessibility references resolve', (
     assert.ok(existsSync(path.join(publicDir,resource)), 'Missing resource: '+resource);
   }
   for(const existing of ['install','how-it-works','agents','features','architecture','studio','story']) assert.ok(ids.includes(existing));
+  for (const [,ref] of html.matchAll(/data-copy="([^"]+)"/g)) {
+    assert.ok(ids.includes(ref), 'Missing copy target: '+ref);
+  }
+  assert.match(html, /<code id="hero-code">npm install -g local-brain-mcp<\/code>/);
   assert.doesNotThrow(() => new Script(js));
 });
 

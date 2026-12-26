@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="description" content="Local Brain MCP is open-source, local-first engineering memory for AI coding agents. Recall decisions, bug fixes and conventions across coding sessions.">
 <meta name="theme-color" content="#080d14">
-<title>Local Brain MCP — One memory. Every coding agent.</title>
+<title>Local Brain MCP — Memory between sessions.</title>
 <link rel="canonical" href="https://local-brain-mcp.vercel.app/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://local-brain-mcp.vercel.app/">
-<meta property="og:title" content="Local Brain MCP — One memory. Every coding agent.">
+<meta property="og:title" content="Local Brain MCP — Memory between sessions.">
 <meta property="og:description" content="Persistent, local-first engineering memory for AI coding agents.">
 <meta property="og:image" content="https://local-brain-mcp.vercel.app/og-image.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -17,8 +17,8 @@
 <meta name="twitter:description" content="Local-first engineering memory for AI coding agents.">
 <meta name="twitter:image" content="https://local-brain-mcp.vercel.app/og-image.png">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<link rel="stylesheet" href="/styles.css?v=2-ui">
-<script defer src="/app.js?v=2-ui"></script>
+<link rel="stylesheet" href="/styles.css?v=3-brand">
+<script defer src="/app.js?v=3-brand"></script>
 </head>
 <body>
 <a class="skip-link" href="#main-content">Skip to content</a>
@@ -31,22 +31,47 @@
       <a href="#studio">Studio</a>
       <a href="#architecture">Reference</a>
       <a href="#install">Install</a>
-      <a class="github-link" href="https://github.com/cosmiccoder200x-sys/local-brain-mcp">GitHub <span aria-hidden="true">↗</span></a>
+      <a class="github-link" href="https://github.com/cosmiccoder200x-sys/local-brain-mcp">GitHub <span aria-hidden="true">→</span></a>
     </nav>
   </div>
 </header>
 <main id="main-content">
   <section class="shell hero" id="top" aria-labelledby="hero-heading">
     <div class="hero-copy">
-      <div class="hero-kicker"><span class="status-dot"></span> Open source · Local first</div>
-      <h1 id="hero-heading">One memory.<br>Every <em>coding agent.</em></h1>
-      <p class="hero-description">Give your coding agents a shared understanding of your project. Remember engineering decisions, fixes and conventions across sessions, on your machine.</p>
-      <div class="hero-actions">
-        <a class="button primary" href="#install">Get started <span aria-hidden="true">→</span></a>
-        <a class="button secondary" href="#studio">Explore Studio</a>
-      </div>
+      
+      <h1 id="hero-heading">Memory between<br>sessions.</h1>
+      <p class="hero-description">Local-first engineering memory for coding agents.</p>
+      <div class="hero-command"><code id="hero-code">npm install -g local-brain-mcp</code><button class="copy-button" type="button" data-copy="hero-code">Copy</button></div>
+      <div class="hero-actions"><a href="#install">Installation guide →</a><a href="#studio">Explore Studio →</a></div>
       <p class="release-line"><a href="https://www.npmjs.com/package/local-brain-mcp">npm stable v1.3.1</a><span class="release-divider"></span><a href="#release-candidate">v2.0.0-rc.1 in testing</a></p>
     </div>
+    <div class="memory-art" aria-hidden="true">
+      <div class="route route-one"></div><div class="route route-two"></div><div class="route route-three"></div>
+      <div class="memory-disc disc-one"></div><div class="memory-disc disc-two"></div><div class="memory-disc disc-three"></div>
+    </div>
+  </section>
+  <section class="shell editorial-intro" id="agents" aria-label="Shared memory across coding agents">
+    <h2>Learn once.<br>Recall when<br>needed.</h2>
+    <div class="editorial-divider" aria-hidden="true"></div>
+    <div class="editorial-text">
+      <p>Capture decisions, debugging lessons and project conventions once. Bring them back in another coding session, without copying your conversation history.</p>
+      <div class="editorial-flow"><span>Claude Code</span><span aria-hidden="true">→</span><span>Local Brain</span><span aria-hidden="true">→</span><span>Cursor / Copilot</span></div>
+      <p class="editorial-note">SQLite · runs on your machine · open source</p>
+    </div>
+  </section>
+  <section class="shell section" id="how-it-works" aria-labelledby="pipeline-heading">
+    <div class="section-intro" id="story">
+      <div><h2 id="pipeline-heading">The memory lifecycle.</h2></div>
+      <p>Instead of repeating the same debugging context every time you switch tools, save the lessons that actually matter.</p>
+    </div>
+    <div class="workflow">
+      <article><span class="mono step-index">LEARN</span><h3>Capture a decision</h3><p>An agent records a useful engineering lesson with file and agent provenance.</p><div class="inline-code"><code>brain_learn</code><span>→ memory</span></div></article>
+      <article><span class="mono step-index">RETRIEVE</span><h3>Recall it when relevant</h3><p>Search project memory using local embeddings and, in v2, SQLite full-text search.</p><div class="inline-code"><code>brain_recall</code><span>→ relevant lessons</span></div></article>
+      <article><span class="mono step-index">HAND OFF</span><h3>Continue the work</h3><p>A revisioned v2 checkpoint carries completed work and next steps to another agent.</p><div class="inline-code"><code>brain_checkpoint</code><span>→ resume</span></div></article>
+    </div>
+  </section>
+  <section class="shell section studio-section">
+    <div class="section-intro"><div><h2>Look inside your<br>project memory.</h2></div><p>Search example memories, inspect provenance and try a sample session handoff. The real v2 Studio runs locally on your machine.</p></div>
     <div class="studio-area" id="studio">
       <div class="studio-window" aria-labelledby="studio-title">
         <div class="window-bar"><div class="window-brand"><img src="/logo.svg" width="22" height="22" alt=""><span id="studio-title">Local Brain Studio</span></div><span class="demo-label">Sample data</span></div>
@@ -86,31 +111,12 @@
           </div>
         </div>
       </div>
-      <div class="studio-caption"><span>Interactive demonstration · no real project data</span><a href="#release-candidate">Run Studio locally ↗</a></div>
+      <div class="studio-caption"><span>Interactive demonstration · no real project data</span><a href="#release-candidate">Run Studio locally →</a></div>
       <noscript><p class="muted">Enable JavaScript to try the demonstration. The installation guide below works without it.</p></noscript>
     </div>
   </section>
-  <section class="shell agents-strip" id="agents" aria-label="Shared memory across agents">
-    <div class="agent-icon"><span class="claude-mark" aria-hidden="true">CC</span> Claude Code</div>
-    <span class="flow-arrow" aria-hidden="true">→</span>
-    <div class="agent-icon core-agent"><img src="/logo.svg" width="31" height="31" alt=""> Local Brain</div>
-    <span class="flow-arrow" aria-hidden="true">→</span>
-    <div class="agent-icon"><span class="agent-mark" aria-hidden="true">AI</span> Cursor <span class="agent-separator">/</span> Copilot</div>
-    <span class="agents-note">One repository. Independent agent sessions.</span>
-  </section>
-  <section class="shell section" id="how-it-works" aria-labelledby="pipeline-heading">
-    <div class="section-intro" id="story">
-      <div><p class="eyebrow">The workflow</p><h2 id="pipeline-heading">Knowledge that survives a session.</h2></div>
-      <p>Instead of repeating the same debugging context every time you switch tools, save the lessons that actually matter.</p>
-    </div>
-    <div class="workflow">
-      <article><span class="mono step-index">01 / LEARN</span><h3>Capture a decision</h3><p>An agent records a useful engineering lesson with file and agent provenance.</p><div class="inline-code"><code>brain_learn</code><span>→ memory</span></div></article>
-      <article><span class="mono step-index">02 / RETRIEVE</span><h3>Recall it when relevant</h3><p>Search project memory using local embeddings and, in v2, SQLite full-text search.</p><div class="inline-code"><code>brain_recall</code><span>→ relevant lessons</span></div></article>
-      <article><span class="mono step-index">03 / HAND OFF</span><h3>Continue the work</h3><p>A revisioned v2 checkpoint carries completed work and next steps to another agent.</p><div class="inline-code"><code>brain_checkpoint</code><span>→ resume</span></div></article>
-    </div>
-  </section>
   <section class="shell section feature-section" id="features" aria-labelledby="features-heading">
-    <div class="feature-intro"><p class="eyebrow">Designed for real projects</p><h2 id="features-heading">Useful memory.<br>No new cloud service.</h2><p>The MCP server and Studio run locally. The public site is only a demonstration and documentation hub.</p><a class="subtle-link" href="https://github.com/cosmiccoder200x-sys/local-brain-mcp/blob/main/SECURITY.md">Read the security policy <span aria-hidden="true">↗</span></a></div>
+    <div class="feature-intro"><h2 id="features-heading">Your project.<br>Your data.</h2><p>The MCP server and Studio run locally. The public site is only a demonstration and documentation hub.</p><a class="subtle-link" href="https://github.com/cosmiccoder200x-sys/local-brain-mcp/blob/main/SECURITY.md">Read the security policy <span aria-hidden="true">→</span></a></div>
     <div class="feature-list">
       <article><h3>Repository and branch isolation</h3><p>v2 scopes retrieval to the current repository and visible Git history, with explicit repository-wide conventions where applicable.</p></article>
       <article><h3>Hybrid retrieval</h3><p>v2 combines lexical FTS5 search and local feature-hashed embeddings, independent of a hosted embedding API.</p></article>
@@ -119,21 +125,21 @@
     </div>
   </section>
   <section class="shell section install-section" id="install" aria-labelledby="install-heading">
-    <div class="section-intro"><div><p class="eyebrow">Quick start</p><h2 id="install-heading">Start with a repository.</h2></div><p>Requires Node.js 22 or later and Git. Choose the published stable version, or build the v2 release candidate from source.</p></div>
+    <div class="section-intro"><div><h2 id="install-heading">Start with a repository.</h2></div><p>Requires Node.js 22 or later and Git. Choose the published stable version, or build the v2 release candidate from source.</p></div>
     <div class="install-grid">
       <article class="install-block"><div class="install-title"><h3>Stable npm release</h3><span class="mono small">v1.3.1</span></div><p>Install the published CLI and initialize memory in your project.</p><div class="terminal"><div class="terminal-bar"><span>Terminal</span><button class="copy-button" type="button" data-copy="stable-code">Copy</button></div><pre id="stable-code"><code>npm install -g local-brain-mcp
 cd /path/to/your-repo
 local-brain init
-local-brain query "database conventions"</code></pre></div><a class="subtle-link" href="https://www.npmjs.com/package/local-brain-mcp">View npm package ↗</a></article>
+local-brain query "database conventions"</code></pre></div><a class="subtle-link" href="https://www.npmjs.com/package/local-brain-mcp">View npm package →</a></article>
       <article class="install-block" id="release-candidate"><div class="install-title"><h3>v2 from source</h3><span class="mono small">RC · not on npm</span></div><p>Try hybrid retrieval, checkpoints and Studio from the release candidate.</p><div class="terminal"><div class="terminal-bar"><span>Terminal</span><button class="copy-button" type="button" data-copy="rc-code">Copy</button></div><pre id="rc-code"><code>git clone https://github.com/cosmiccoder200x-sys/local-brain-mcp.git
 cd local-brain-mcp
 npm ci
 npm run build
-node dist/cli.js studio --repo .</code></pre></div><p class="install-note">Open the private localhost link printed in your terminal. Do not share that link or tunnel the local server.</p><a class="subtle-link" href="https://github.com/cosmiccoder200x-sys/local-brain-mcp/blob/main/docs/v2-release-checklist.md">Read release checklist ↗</a></article>
+node dist/cli.js studio --repo .</code></pre></div><p class="install-note">Open the private localhost link printed in your terminal. Do not share that link or tunnel the local server.</p><a class="subtle-link" href="https://github.com/cosmiccoder200x-sys/local-brain-mcp/blob/main/docs/v2-release-checklist.md">Read release checklist →</a></article>
     </div>
   </section>
   <section class="shell section reference-section" id="architecture" aria-labelledby="arch-heading">
-    <div class="section-intro"><div><p class="eyebrow">MCP reference</p><h2 id="arch-heading">Tools, not magic.</h2></div><p>Ten tools are available in the v2 candidate via the standard MCP stdio transport. Use the project configuration appropriate for your editor.</p></div>
+    <div class="section-intro"><div><h2 id="arch-heading">MCP tool reference.</h2></div><p>Ten tools are available in the v2 candidate via the standard MCP stdio transport. Use the project configuration appropriate for your editor.</p></div>
     <div class="tool-list">
       <div class="tool-row"><code>brain_learn</code><span>Save a durable engineering lesson.</span></div>
       <div class="tool-row"><code>brain_recall</code><span>Retrieve relevant project context.</span></div>
@@ -146,11 +152,11 @@ node dist/cli.js studio --repo .</code></pre></div><p class="install-note">Open 
       <div class="tool-row"><code>brain_resume <small>v2</small></code><span>Read the latest checkpoint in a branch.</span></div>
       <div class="tool-row"><code>brain_sessions <small>v2</small></code><span>List available branch checkpoints.</span></div>
     </div>
-    <a class="subtle-link reference-link" href="https://github.com/cosmiccoder200x-sys/local-brain-mcp/blob/main/README.md">Full configuration and command documentation ↗</a>
+    <a class="subtle-link reference-link" href="https://github.com/cosmiccoder200x-sys/local-brain-mcp/blob/main/README.md">Full configuration and command documentation →</a>
   </section>
   <section class="shell section evidence-section" aria-labelledby="bench-heading">
-    <div><p class="eyebrow">Release candidate verification</p><h2 id="bench-heading">Measured, not promised.</h2><p>Results from the v2 release candidate's automated tests and synthetic retrieval evaluation. These are not real-world accuracy guarantees.</p></div>
-    <div class="evidence-data"><div><strong>178</strong><span>Automated tests passed</span></div><div><strong>6/6</strong><span>Node and OS CI jobs</span></div><div><strong>94.2%</strong><span>Top result on 104 synthetic queries</span></div><a href="https://github.com/cosmiccoder200x-sys/local-brain-mcp/actions/runs/51954196145">View CI evidence ↗</a></div>
+    <div><h2 id="bench-heading">Release verification.</h2><p>Results from the v2 release candidate's automated tests and synthetic retrieval evaluation. These are not real-world accuracy guarantees.</p></div>
+    <div class="evidence-data"><div><strong>178</strong><span>Automated tests passed</span></div><div><strong>6/6</strong><span>Node and OS CI jobs</span></div><div><strong>94.2%</strong><span>Top result on 104 synthetic queries</span></div><a href="https://github.com/cosmiccoder200x-sys/local-brain-mcp/actions/runs/51954196145">View CI evidence →</a></div>
   </section>
   <section class="shell bottom-cta"><div><h2>Keep the next session moving.</h2><p>MIT-licensed. Open source. Built for developer workflows.</p></div><a class="button primary" href="#install">Get started <span aria-hidden="true">→</span></a></section>
 </main>
