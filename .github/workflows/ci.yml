@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
 
 jobs:
   test:
@@ -53,6 +52,9 @@ jobs:
 
       - name: Run retrieval evaluation
         run: npm run eval
+
+      - name: Compare hybrid retrieval
+        run: npm run eval:hybrid
 
       - name: Verify package packaging
         run: npm pack --dry-run

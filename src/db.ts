@@ -26,6 +26,7 @@ import {
 } from "./config.js";
 import { debugLog } from "./debug.js";
 import { assertSafeMemory, assertSafeText } from "./security/firewall.js";
+import { ensureFtsIndex } from "./retrieval/fts-index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -308,8 +309,20 @@ export function migrateDb(db: Database.Database): void {
         id INTEGER PRIMARY KEY, source TEXT NOT NULL, event TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
-      PRAGMA user_version = 2;
+      CREATE TABLE IF NOT EXISTS brain_sessions (
+        id TEXT NOT NULL, revision INTEGER NOT NULL, branch TEXT NOT NULL, commit_hash TEXT,
+        agent TEXT NOT NULL, title TEXT NOT NULL, payload TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(id, revision)
+      );
+      CREATE INDEX IF NOT EXISTS idx_brain_sessions_branch ON brain_sessions(branch,id,revision);
+      CREATE TABLE IF NOT EXISTS brain_undo (
+        id INTEGER PRIMARY KEY, memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+        previous_status TEXT NOT NULL, applied_at TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0
+      );
+      PRAGMA user_version = 3;
     `);
+    ensureFtsIndex(db);
   }).immediate();
 }
 
@@ -423,17 +436,17 @@ function openDatabase(dbPath: string): Database.Database {
     // the private database mode rather than the process umask.
     secureDatabaseFiles(dbPath);
     const version = db.pragma("user_version", { simple: true }) as number;
-    if (version > 2)
+    if (version > 3)
       throw new Error("Database was created by a newer Local Brain release");
     if (
-      version < 2 &&
+      version < 3 &&
       db
         .prepare(
           "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memories'",
         )
         .get()
     ) {
-      const backup = dbPath + ".pre-v2-" + randomUUID() + ".bak";
+      const backup = dbPath + ".pre-v3-" + randomUUID() + ".bak";
       writeFileSync(backup, "", { mode: 0o600, flag: "wx" });
       try {
         db.prepare("VACUUM INTO ?").run(backup);
@@ -793,10 +806,22 @@ export function forgetMemory(
       ...targetIds,
     );
   } else {
-    const placeholders = targetIds.map(() => "?").join(",");
-    db.prepare(
-      `UPDATE memories SET status = 'deprecated', updated_at = CURRENT_TIMESTAMP WHERE id IN (${placeholders})`,
-    ).run(...targetIds);
+    db.transaction(() => {
+      const scoped = scopedConnections.has(db);
+      for (const target of targetIds) {
+        const before = getMemoryById(db, target);
+        if (!before || before.status === "deprecated") continue;
+        db.prepare(
+          "UPDATE memories SET status = 'deprecated', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        ).run(target);
+        if (scoped) {
+          const after = getMemoryById(db, target);
+          db.prepare(
+            "INSERT INTO brain_undo(memory_id,previous_status,applied_at) VALUES (?,?,?)",
+          ).run(target, before.status, after?.updated_at);
+        }
+      }
+    }).immediate();
   }
 
   return { count: targetIds.length, affectedIds: targetIds };

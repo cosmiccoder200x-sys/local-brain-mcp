@@ -320,3 +320,56 @@ MIT © cosmiccoder200x-sys
 - Git ingestion no longer stores raw patch snippets. CLI and MCP learning use conservative credential and suspicious-instruction checks, validated paths and a repository-local `.brainignore` containing root-relative literal paths/directories (one per line, no globs or negation). Rejected content is not persisted; detection is heuristic, not a guarantee. Older unsafe matches are excluded from retrieval, not erased from disk.
 - Use `local-brain validate ID --agent NAME --evidence "test or source evidence"` to record a confidence-boosting attestation once per independent agent. MCP also accepts `evidence`. Agent identity and evidence are self-reported, not authenticated.
 - Bulk permanent forgetting and pruning all inactive memories require explicit confirmation (`--confirm` for CLI, `confirm: true` for MCP).
+
+### v2 preview: hybrid recall, session handoff, and memory administration
+
+These features are local-only and are being developed on the v2 preview branch.
+Hybrid recall combines SQLite FTS5 (exact identifiers and keywords) with local
+feature-hashed embeddings, applies repository/branch visibility rules and
+returns grounded ranking explanations. It can abstain when no candidate
+matches. The context budget is an estimate, not a model-specific tokenizer.
+
+Save a structured checkpoint (no automatic transcript collection):
+
+```json
+{
+  "title": "Repair cache",
+  "objective": "Resolve stale cache entries",
+  "completed": ["Reproduced failure"],
+  "failed": [],
+  "blockers": [],
+  "next": ["Add regression test"],
+  "files": ["src/cache.ts"],
+  "agent": "cursor"
+}
+```
+
+```bash
+local-brain checkpoint checkpoint.json
+local-brain sessions
+local-brain resume SESSION_ID
+local-brain explain "cache invalidation"
+local-brain audit
+local-brain export lessons.json
+local-brain import lessons.json
+local-brain backup brain-backup.db
+local-brain restore brain-backup.db recovered.db --confirm
+local-brain undo MEMORY_ID
+```
+
+MCP clients can call `brain_checkpoint`, `brain_resume` and
+`brain_sessions`. Checkpoints are branch-local, revisioned and show whether
+the Git commit changed. To update a checkpoint, supply its `session_id` and
+`expected_revision` together with the new payload. Review agent-supplied
+checkpoint claims before acting on them.
+
+Portable JSON exports include only active, readable lessons; imported content
+is validated again and does not inherit source confidence or identity.
+Full SQLite backups may contain private historical data: keep them protected.
+Restore writes to a fresh path; it never replaces a live database. Undo is
+limited to recorded soft deprecations, not hard deletes or supersession.
+Existing databases receive a private snapshot before schema migration.
+
+Run `npm run eval:hybrid` after building to compare vector-only and hybrid
+retrieval on 104 synthetic labelled queries. This is a regression check, not a
+claim of production retrieval accuracy.

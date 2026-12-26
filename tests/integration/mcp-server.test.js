@@ -24,9 +24,9 @@ describe('MCP Server End-to-End Lifecycle', () => {
     rmSync(temp, { recursive: true, force: true });
   });
 
-  it('1. Initializes server and lists all 7 tools with valid schemas', async () => {
+  it('1. Initializes server and lists all 10 tools with valid schemas', async () => {
     assert.ok(server);
-    assert.equal(MCP_TOOLS.length, 7);
+    assert.equal(MCP_TOOLS.length, 10);
 
     const toolNames = MCP_TOOLS.map(t => t.name);
     assert.ok(toolNames.includes('brain_recall'));
